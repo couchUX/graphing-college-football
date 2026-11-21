@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Play, ChevronDown, Check } from 'lucide-react';
 import { Listbox, Combobox } from '@headlessui/react';
 import { fetchTeams, fetchGamesForTeam, hasKickedOff, Team, TeamGame } from '../services/api';
+import TeamListError from './TeamListError';
 import { getTeamColors } from '../utils/teamColors';
 import { colorPalette } from '../utils/colorPalette';
 import { getPostseasonLabel } from '../utils/postseasonLabel';
@@ -52,6 +53,9 @@ const GameSelector: React.FC<GameSelectorProps> = ({
   const [showOpponentColorPicker, setShowOpponentColorPicker] = useState<boolean>(false);
   const [teams, setTeams] = useState<Team[]>([]);
   const [loadingTeams, setLoadingTeams] = useState<boolean>(false);
+  const [teamsError, setTeamsError] = useState<Error | null>(null);
+  // Bumped by retryTeams() to run the team-list effect again.
+  const [teamsAttempt, setTeamsAttempt] = useState<number>(0);
   const [selectedGame, setSelectedGame] = useState<TeamGame | null>(null);
   const [games, setGames] = useState<TeamGame[]>([]);
   // The team's full slate for the year, played or not — only used to tell
@@ -104,6 +108,7 @@ const GameSelector: React.FC<GameSelectorProps> = ({
         const teamsData = await fetchTeams();
         const sortedTeams = teamsData.sort((a, b) => a.school.localeCompare(b.school));
         setTeams(sortedTeams);
+        setTeamsError(null);
         
         // After teams load, check for URL parameters
         const urlParams = new URLSearchParams(window.location.search);
@@ -157,6 +162,7 @@ const GameSelector: React.FC<GameSelectorProps> = ({
         }
       } catch (error) {
         console.error('Error loading teams:', error);
+        setTeamsError(error instanceof Error ? error : new Error(String(error)));
         setIsLoadingFromURL(false);
       } finally {
         setLoadingTeams(false);
@@ -164,7 +170,15 @@ const GameSelector: React.FC<GameSelectorProps> = ({
     };
 
     loadTeams();
-  }, []);
+  }, [teamsAttempt]);
+
+  // Another go at a failed team list, from the state the page mounted in, so a
+  // team and game named in the URL are still restored once the list arrives.
+  const retryTeams = () => {
+    setTeamsError(null);
+    setIsLoadingFromURL(true);
+    setTeamsAttempt((n) => n + 1);
+  };
 
   // Load games when selected team or year changes
   useEffect(() => {
@@ -451,6 +465,8 @@ const GameSelector: React.FC<GameSelectorProps> = ({
                 <Combobox.Options className="absolute z-10 mt-1 max-h-60 w-full overflow-auto rounded-md bg-white py-1 text-base shadow-lg ring-1 ring-black ring-opacity-5 focus:outline-none">
                   {loadingTeams ? (
                     <div className="px-4 py-2 text-sm text-neutral-500">Loading teams...</div>
+                  ) : teamsError && teams.length === 0 ? (
+                    <div className="px-4 py-2 text-sm text-red-700">Couldn't load teams.</div>
                   ) : filteredTeams.length === 0 && teamQuery !== '' ? (
                     <div className="px-4 py-2 text-sm text-neutral-500">No teams found.</div>
                   ) : (
@@ -540,6 +556,13 @@ const GameSelector: React.FC<GameSelectorProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Under the Team field on mobile; on its own line after the whole row
+          from sm up (the Fetch button is reordered, so this has to be too),
+          where it can't push the Game picker out of alignment. */}
+      {teamsError && (
+        <TeamListError error={teamsError} onRetry={retryTeams} className="w-full -mt-2 sm:order-last" />
+      )}
 
       {/* Game Dropdown */}
       <div className="flex-grow min-w-0">
@@ -687,7 +710,6 @@ const GameSelector: React.FC<GameSelectorProps> = ({
           <Play className="h-5 w-5" />
         </button>
       </div>
-
     </div>
   );
 };

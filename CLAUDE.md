@@ -171,6 +171,41 @@ out. `npm run check:garbage` covers the margin rules; with a `CFB_API_KEY` (or
 `CFBD_BASE` pointed at a proxy) it also replays a seven-game Alabama reference
 table, where close games must exclude nothing.
 
+### The CFBD proxy and its quota
+
+Every CFBD call counts against the key's monthly quota, and when it
+runs out CFBD answers 429 to everything and the whole site goes blank. That
+happened in Nov 2026: Season Trends alone costs ~5 calls per game, ~60 per
+team-season, and the proxy used to keep each answer for only 5 minutes.
+
+`api/cfbd.js` now keeps each answer for as long as its data can still change:
+
+| What | Fresh for |
+| --- | --- |
+| A past season (`year` before the current one; January counts as last season) | 7 days |
+| Team list, talent, returning production | 1 day |
+| One game (`gameId`, `games?id=`, or a team's `week`) that isn't final | 5 min |
+| …final less than a day after kickoff | 30 min |
+| …final a day or more | 7 days |
+| Everything else this season (schedules, SP+, PPA, season stats) | 30 min |
+| Any empty answer | at most 1 day |
+
+A game's state comes from its `/games?id=` row, fetched through the same
+cache, and the page asks for that row anyway, so the lookup is free in
+practice. Answers live in three layers: the CDN (`s-maxage` is set to whatever
+freshness is left), Vercel's Runtime Cache (`@vercel/functions`, shared across
+instances, survives deploys, keyed by SHA-256 because the package's default
+32-bit hash would collide), and instance memory. Copies are kept 30 days, and
+**when CFBD fails, the last good copy is served** (`X-Proxy-Cache: STALE`)
+in place of the error. `X-Proxy-Fresh-For` on every response shows the rule
+that applied. To drop everything: `vercel cache purge`, or bump
+`CACHE_NAMESPACE`. `npm run check:cache` covers the rules and the fallback.
+The local Vite proxy doesn't cache at all, so dev hits CFBD directly.
+
+When the team list still fails to load (no copy anywhere and CFBD down), each
+team picker says so and offers a retry (`TeamListError`) rather than answering
+"No teams found".
+
 ## Commands
 
 ```bash
@@ -183,6 +218,7 @@ npm run check:filters # exercise the all-plays column-filter grammar
 npm run check:garbage # garbage-time margin rules (+ live reference table with a key)
 npm run check:postseason # label a postseason game from CFBD's free-text notes
 npm run check:wp <gameId>   # is a win probability row a before-play or after-play snapshot?
+npm run check:cache   # the CFBD proxy's freshness rules and its fallback when CFBD fails
 ```
 
 A `CFB_API_KEY` in `.env` is required for live data; it stays server-side via

@@ -12,6 +12,9 @@ interface TeamPickerProps {
   onChange: (team: Team | null) => void;
   teams: Team[];
   loading?: boolean;
+  // The team list failed to load. The dropdown says so instead of "No teams
+  // found"; the page shows the explanation and retry (TeamListError) below.
+  loadFailed?: boolean;
   placeholder?: string;
   // Optional inline color picker (matches the /games experience). When both
   // colorId and onColorChange are provided and a team is selected, a color
@@ -37,6 +40,7 @@ const TeamPicker: React.FC<TeamPickerProps> = ({
   onChange,
   teams,
   loading = false,
+  loadFailed = false,
   placeholder = 'e.g., Alabama',
   colorId,
   onColorChange,
@@ -136,6 +140,8 @@ const TeamPicker: React.FC<TeamPickerProps> = ({
           <Combobox.Options className="absolute z-10 mt-1 max-h-60 w-full overflow-auto rounded-md bg-white py-1 text-base shadow-lg ring-1 ring-black ring-opacity-5 focus:outline-none">
             {loading ? (
               <div className="px-4 py-2 text-sm text-neutral-500">Loading teams...</div>
+            ) : loadFailed && teams.length === 0 ? (
+              <div className="px-4 py-2 text-sm text-red-700">Couldn't load teams.</div>
             ) : filteredTeams.length === 0 && query !== '' ? (
               <div className="px-4 py-2 text-sm text-neutral-500">No teams found.</div>
             ) : (

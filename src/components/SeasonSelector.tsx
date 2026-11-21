@@ -12,6 +12,7 @@ import { CURRENT_SEASON, SEASON_YEARS } from "../constants/seasons";
 import { colorPalette } from "../utils/colorPalette";
 import { getPostseasonLabel } from "../utils/postseasonLabel";
 import { getTeamColors } from "../utils/teamColors";
+import TeamListError from "./TeamListError";
 
 interface SeasonSelectorProps {
 	onFetchData: (params: {
@@ -40,6 +41,9 @@ const SeasonSelector: React.FC<SeasonSelectorProps> = ({
 	const [showGameSelector, setShowGameSelector] = useState<boolean>(false);
 	const [teams, setTeams] = useState<Team[]>([]);
 	const [loadingTeams, setLoadingTeams] = useState<boolean>(false);
+	const [teamsError, setTeamsError] = useState<Error | null>(null);
+	// Bumped by retryTeams() to run the team-list effect again.
+	const [teamsAttempt, setTeamsAttempt] = useState<number>(0);
 	const [availableGames, setAvailableGames] = useState<TeamGame[]>([]);
 	const [selectedGameIds, setSelectedGameIds] = useState<number[]>([]);
 	const [loadingGames, setLoadingGames] = useState<boolean>(false);
@@ -183,6 +187,7 @@ const SeasonSelector: React.FC<SeasonSelectorProps> = ({
 					a.school.localeCompare(b.school),
 				);
 				setTeams(sortedTeams);
+				setTeamsError(null);
 
 				// After teams load, check for URL parameters
 				const urlParams = new URLSearchParams(window.location.search);
@@ -228,13 +233,19 @@ const SeasonSelector: React.FC<SeasonSelectorProps> = ({
 				}
 			} catch (error) {
 				console.error("Error loading teams:", error);
+				setTeamsError(error instanceof Error ? error : new Error(String(error)));
 			} finally {
 				setLoadingTeams(false);
 			}
 		};
 
 		loadTeams();
-	}, [setSelectedTeamColor]);
+	}, [setSelectedTeamColor, teamsAttempt]);
+
+	const retryTeams = () => {
+		setTeamsError(null);
+		setTeamsAttempt((n) => n + 1);
+	};
 
 	// Auto-fetch data when URL parameters are loaded
 	useEffect(() => {
@@ -449,6 +460,10 @@ const SeasonSelector: React.FC<SeasonSelectorProps> = ({
 									{loadingTeams ? (
 										<div className="px-4 py-2 text-sm text-neutral-500">
 											Loading teams...
+										</div>
+									) : teamsError && teams.length === 0 ? (
+										<div className="px-4 py-2 text-sm text-red-700">
+											Couldn't load teams.
 										</div>
 									) : filteredTeams.length === 0 && teamQuery !== "" ? (
 										<div className="px-4 py-2 text-sm text-neutral-500">
@@ -676,6 +691,14 @@ const SeasonSelector: React.FC<SeasonSelectorProps> = ({
 					)}
 				</button>
 			</div>
+			{/* Its own line, so the error doesn't push the button out of alignment. */}
+			{teamsError && (
+				<TeamListError
+					error={teamsError}
+					onRetry={retryTeams}
+					className="w-full -mt-2"
+				/>
+			)}
 		</div>
 	);
 };

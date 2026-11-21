@@ -12,6 +12,7 @@ import { createPlayerData } from '../utils/chartHelpers';
 import { createPlayerOptions } from '../utils/chartOptions';
 import { initializeChartDefaults } from '../utils/chartConfig';
 import { useTeams } from '../hooks/useTeams';
+import TeamListError from './TeamListError';
 import { CURRENT_SEASON, SEASON_YEARS } from '../constants/seasons';
 import { useCompareChartData, type CompareSide } from '../hooks/useCompareChartData';
 import { readParams, writeParams } from '../utils/urlState';
@@ -175,7 +176,7 @@ const TeamCompareView: React.FC<TeamCompareViewProps> = ({
   excludeGarbageTime,
   onExcludeGarbageTimeChange,
 }) => {
-  const { teams, loading: loadingTeams, error: teamsError } = useTeams();
+  const { teams, loading: loadingTeams, error: teamsError, retry: retryTeams } = useTeams();
   const [teamA, setTeamA] = useState<Team | null>(null);
   const [teamB, setTeamB] = useState<Team | null>(null);
   const [colorA, setColorA] = useState<string>('default');
@@ -538,6 +539,7 @@ const TeamCompareView: React.FC<TeamCompareViewProps> = ({
               onChange={setTeamA}
               teams={teams}
               loading={loadingTeams}
+              loadFailed={!!teamsError}
               colorId={colorA}
               onColorChange={setColorA}
             />
@@ -559,6 +561,7 @@ const TeamCompareView: React.FC<TeamCompareViewProps> = ({
               onChange={setTeamB}
               teams={teams}
               loading={loadingTeams}
+              loadFailed={!!teamsError}
               placeholder="e.g., Georgia"
               colorId={colorB}
               onColorChange={setColorB}
@@ -610,11 +613,7 @@ const TeamCompareView: React.FC<TeamCompareViewProps> = ({
         {teamA && teamB && teamA.school === teamB.school && (
           <p className="text-sm text-amber-700 mt-3">Pick two different teams to compare.</p>
         )}
-        {teamsError && (
-          <p className="text-sm text-red-700 mt-3">
-            Couldn't load the team list. Check your connection and refresh to try again.
-          </p>
-        )}
+        {teamsError && <TeamListError error={teamsError} onRetry={retryTeams} className="mt-3" />}
       </div>
 
       {error && (

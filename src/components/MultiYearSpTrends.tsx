@@ -6,6 +6,7 @@ import { AlertCircle, TrendingUp } from 'lucide-react';
 import type { Team } from '../services/api';
 import { fetchSPRatingsHistory, type SPRating } from '../services/ratingsApi';
 import { useTeams } from '../hooks/useTeams';
+import TeamListError from './TeamListError';
 import { initializeChartDefaults } from '../utils/chartConfig';
 import TeamPicker from './TeamPicker';
 import ShareMenu from './ShareMenu';
@@ -38,7 +39,7 @@ const ratingValue = (rating: SPRating, key: SeriesKey): number | null => {
 };
 
 const MultiYearSpTrends: React.FC = () => {
-  const { teams, loading: loadingTeams, error: teamsError } = useTeams();
+  const { teams, loading: loadingTeams, error: teamsError, retry: retryTeams } = useTeams();
   const [selectedTeam, setSelectedTeam] = useState<Team | null>(null);
   const [colorId, setColorId] = useState<string>('default');
   // Optional second team — when set, the view switches to comparison mode.
@@ -352,6 +353,7 @@ const MultiYearSpTrends: React.FC = () => {
               onChange={handleTeamChange}
               teams={teams}
               loading={loadingTeams}
+              loadFailed={!!teamsError}
               colorId={colorId}
               onColorChange={handleColorChange}
             />
@@ -363,6 +365,7 @@ const MultiYearSpTrends: React.FC = () => {
               onChange={handleTeamBChange}
               teams={teams}
               loading={loadingTeams}
+              loadFailed={!!teamsError}
               placeholder="e.g., Georgia"
               colorId={colorB}
               onColorChange={handleColorBChange}
@@ -370,11 +373,7 @@ const MultiYearSpTrends: React.FC = () => {
             />
           </div>
         </div>
-        {teamsError && (
-          <p className="text-sm text-red-700 mt-3">
-            Couldn't load the team list. Check your connection and refresh to try again.
-          </p>
-        )}
+        {teamsError && <TeamListError error={teamsError} onRetry={retryTeams} className="mt-3" />}
         {selectedTeam && selectedTeamB && selectedTeam.school === selectedTeamB.school && (
           <p className="text-sm text-amber-700 mt-3">Pick two different teams to compare.</p>
         )}
