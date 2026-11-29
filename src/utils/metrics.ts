@@ -32,6 +32,17 @@ const calculateSuccess = (down: number, distance: number, yardsGained: number, p
            (yardsGained >= 2 && !lowerPlayText.includes('tackled')); // Yards gained but not tackled short
   }
 
+  // A touchdown by the offense is a success whatever the yardage says. CFBD
+  // can carry the wrong number on a scoring play: when replay overturns a
+  // stop at the 1 into a touchdown, the row keeps the original ruling's
+  // 0 yards (Auburn at Alabama 2026, play 401856757331, 2nd & 1). Field
+  // position can't stand in for the yardage either — on the few rows where
+  // the two disagree, it's usually the spot that's wrong — so only the
+  // verdict is corrected, not the yards.
+  if (lowerPlayType === 'rushing touchdown' || lowerPlayType === 'passing touchdown') {
+    return true;
+  }
+
   // Existing success logic for regular plays
   if (!down || !distance || yardsGained === undefined || yardsGained === null) {
     return false;
