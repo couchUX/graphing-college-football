@@ -1,7 +1,7 @@
 import type React from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Bar } from 'react-chartjs-2';
-import { AlertCircle, GitCompareArrows, Play, Plus, X } from 'lucide-react';
+import { AlertCircle, ChevronDown, GitCompareArrows, Play, Plus, X } from 'lucide-react';
 import type { PlayData } from '../types';
 import { fetchGamesForTeam, type Team, type TeamGame } from '../services/api';
 import { fetchSeasonPlayByPlayData, fetchSeasonBoxScores } from '../services/seasonApi';
@@ -259,54 +259,96 @@ const PlayerCountFilter: React.FC<{
   </FilterSelect>
 );
 
+/** A short sample of a side's line, in its color and dash. */
+const LineSample: React.FC<{ style: LineStyle; color: string; width?: number }> = ({ style, color, width = 24 }) => {
+  const { borderDash, borderCapStyle } = lineStyleProps(style);
+  return (
+    <svg width={width} height="6" viewBox={`0 0 ${width} 6`} aria-hidden="true" className="block">
+      <line
+        x1="1.5"
+        y1="3"
+        x2={width - 1.5}
+        y2="3"
+        stroke={color}
+        strokeWidth="2.5"
+        strokeDasharray={borderDash.length ? borderDash.join(' ') : undefined}
+        strokeLinecap={borderCapStyle}
+      />
+    </svg>
+  );
+};
+
 /**
- * A side's line style, with a sample of the line itself — in the side's color
- * and dash — sitting inside the field, so the choice reads before it's made.
+ * A side's line style, picked by its look alone: the button is the line as
+ * it'll be drawn, and the menu is the three lines to choose from. Sits right
+ * beside the team field so it reads with the color swatch.
  */
-const LineStyleSelect: React.FC<{
+const LineStylePicker: React.FC<{
   value: LineStyle;
   onChange: (v: LineStyle) => void;
   color: string;
-  label: string;
-}> = ({ value, onChange, color, label }) => {
-  const { borderDash, borderCapStyle } = lineStyleProps(value);
+  sideName: string;
+}> = ({ value, onChange, color, sideName }) => {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const current = LINE_STYLES.find((s) => s.value === value)?.label ?? 'Solid';
+
+  useEffect(() => {
+    if (!open) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
   return (
-    <div className="w-full sm:w-auto">
-      <label className="block text-sm font-medium text-neutral-700 mb-2">
-        Line
-        <span className="sr-only"> style for {label}</span>
-      </label>
-      <div className="relative">
-        <svg
-          className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2"
-          width="24"
-          height="6"
-          viewBox="0 0 24 6"
-          aria-hidden="true"
-        >
-          <line
-            x1="1.5"
-            y1="3"
-            x2="22.5"
-            y2="3"
-            stroke={color}
-            strokeWidth="2.5"
-            strokeDasharray={borderDash.length ? borderDash.join(' ') : undefined}
-            strokeLinecap={borderCapStyle}
-          />
-        </svg>
-        <select
-          value={value}
-          onChange={(e) => onChange(e.target.value as LineStyle)}
-          className="select-field w-full sm:w-36 pl-11"
+    <div ref={ref} className="relative flex-shrink-0">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label={`${sideName} line style: ${current}`}
+        title={`Line style: ${current}`}
+        className="flex h-[46px] items-center gap-1.5 rounded-lg border border-neutral-300 bg-white pl-3 pr-2 shadow-sm transition-colors hover:border-neutral-400 focus:border-accent focus:outline-none"
+      >
+        <LineSample style={value} color={color} />
+        <ChevronDown className="h-4 w-4 text-neutral-400" aria-hidden="true" />
+      </button>
+      {open && (
+        <ul
+          role="listbox"
+          aria-label={`${sideName} line style`}
+          className="absolute right-0 z-20 mt-1 rounded-md border border-neutral-300 bg-white py-1 shadow-lg"
         >
           {LINE_STYLES.map((s) => (
-            <option key={s.value} value={s.value}>
-              {s.label}
-            </option>
+            <li key={s.value} role="option" aria-selected={s.value === value}>
+              <button
+                type="button"
+                onClick={() => {
+                  onChange(s.value);
+                  setOpen(false);
+                }}
+                aria-label={s.label}
+                title={s.label}
+                className={`flex w-full items-center px-3 py-2.5 transition-colors hover:bg-neutral-50 ${
+                  s.value === value ? 'bg-neutral-100' : ''
+                }`}
+              >
+                <LineSample style={s.value} color={color} width={40} />
+              </button>
+            </li>
           ))}
-        </select>
-      </div>
+        </ul>
+      )}
     </div>
   );
 };
@@ -316,7 +358,7 @@ const YearSelect: React.FC<{ value: number; onChange: (y: number) => void; label
   onChange,
   label,
 }) => (
-  <div className="w-full sm:w-auto">
+  <div className="w-auto">
     <label className="block text-sm font-medium text-neutral-700 mb-2">
       Season
       <span className="sr-only"> for {label}</span>
@@ -324,7 +366,7 @@ const YearSelect: React.FC<{ value: number; onChange: (y: number) => void; label
     <select
       value={value}
       onChange={(e) => onChange(Number(e.target.value))}
-      className="select-field w-full sm:w-auto"
+      className="select-field w-auto"
     >
       {SEASON_YEARS.map((y) => (
         <option key={y} value={y}>
@@ -810,10 +852,10 @@ const TeamCompareView: React.FC<TeamCompareViewProps> = ({
       <div className="config-panel mb-7 sm:mb-8">
         <div className="flex flex-col gap-4">
           {shownKeys.map((key) => (
-            // Phones: team and games full width, season and line side by side.
-            // From sm up, one row per side in reading order.
-            <div key={key} className="grid grid-cols-2 gap-4 sm:flex sm:flex-row sm:items-end">
-              <div className="col-span-2 flex min-w-0 sm:flex-1">
+            // Team and its line style stay together; phones put season and
+            // games on the next line. From sm up, one row per side.
+            <div key={key} className="flex flex-wrap items-end gap-4 sm:flex-nowrap">
+              <div className="flex w-full min-w-0 items-end gap-2 sm:w-auto sm:flex-1">
                 <TeamPicker
                   label={SIDE_NAMES[key]}
                   value={teams[key]}
@@ -824,30 +866,28 @@ const TeamCompareView: React.FC<TeamCompareViewProps> = ({
                   colorId={draw[key].colorId}
                   onColorChange={(colorId) => setColor(key, colorId)}
                 />
-              </div>
-              <YearSelect value={years[key]} onChange={(y) => setYear(key, y)} label={SIDE_NAMES[key]} />
-              <div className="order-last col-span-2 flex min-w-0 sm:order-none sm:flex-1">
-                <GameMultiSelect
-                  label={`${SIDE_NAMES[key]} games`}
-                  teamName={teams[key]?.school ?? ''}
-                  games={schedules[key].games}
-                  selectedIds={schedules[key].selected}
-                  onChange={schedules[key].setSelected}
-                  loading={schedules[key].loading}
-                  disabled={!teams[key]}
+                <LineStylePicker
+                  value={draw[key].lineStyle}
+                  onChange={(style) => setLineStyle(key, style)}
+                  color={swatchColor(key)}
+                  sideName={SIDE_NAMES[key]}
                 />
               </div>
-              <LineStyleSelect
-                value={draw[key].lineStyle}
-                onChange={(style) => setLineStyle(key, style)}
-                color={swatchColor(key)}
-                label={SIDE_NAMES[key]}
+              <YearSelect value={years[key]} onChange={(y) => setYear(key, y)} label={SIDE_NAMES[key]} />
+              <GameMultiSelect
+                label={`${SIDE_NAMES[key]} games`}
+                teamName={teams[key]?.school ?? ''}
+                games={schedules[key].games}
+                selectedIds={schedules[key].selected}
+                onChange={schedules[key].setSelected}
+                loading={schedules[key].loading}
+                disabled={!teams[key]}
               />
               {key === 'c' && (
                 <button
                   type="button"
                   onClick={removeThird}
-                  className="order-last col-span-2 justify-self-start inline-flex items-center gap-1.5 text-sm text-neutral-500 hover:text-ink transition-colors sm:order-none sm:h-[46px] sm:w-6 sm:flex-shrink-0 sm:justify-center"
+                  className="inline-flex w-full items-center gap-1.5 text-sm text-neutral-500 hover:text-ink transition-colors sm:h-[46px] sm:w-6 sm:flex-shrink-0 sm:justify-center"
                   aria-label="Remove Team C"
                   title="Remove Team C"
                 >
