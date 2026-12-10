@@ -4,6 +4,8 @@ import { Check, ChevronDown, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { Team } from '../services/api';
 import { colorPalette } from '../utils/colorPalette';
+import { resolveColorOption } from '../utils/customColor';
+import CustomColorField from './CustomColorField';
 import { getTeamColors } from '../utils/teamColors';
 
 interface TeamPickerProps {
@@ -68,7 +70,7 @@ const TeamPicker: React.FC<TeamPickerProps> = ({
   const swatchColor = (() => {
     if (!value) return '#6B7280';
     if (!colorId || colorId === 'default') return teamDefaultSwatch(value);
-    return colorPalette.find((c) => c.id === colorId)?.primary ?? '#6B7280';
+    return resolveColorOption(colorId)?.primary ?? '#6B7280';
   })();
 
   const filteredTeams =
@@ -211,6 +213,14 @@ const TeamPicker: React.FC<TeamPickerProps> = ({
                   />
                 ))}
               </div>
+              <CustomColorField
+                value={colorId ?? 'default'}
+                seed={swatchColor}
+                onCommit={(id) => {
+                  onColorChange?.(id);
+                  setShowColorPicker(false);
+                }}
+              />
             </div>
           )}
         </div>

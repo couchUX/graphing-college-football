@@ -83,17 +83,27 @@ export const tintColor = (color: string, amount: number): string => {
 };
 
 /**
- * How far to lighten each side's bars: 0 for the first side with a given
- * color, then one step lighter for each later side that shares it.
+ * How far to lighten each side's bars. Among sides that share a color, the
+ * newest season keeps the full color and each older one steps lighter, so
+ * 2024 → 2025 → 2026 Alabama reads pale to rich in chronological order,
+ * whatever slots they sit in. Sides from the same season (two teams that
+ * happen to share a color) step lighter left to right.
  */
-export const barTints = (sides: { team: string; colorId: string }[]): number[] => {
-  const seen = new Map<string, number>();
-  return sides.map((s) => {
+export const barTints = (sides: { team: string; year: number; colorId: string }[]): number[] => {
+  const groups = new Map<string, number[]>();
+  sides.forEach((s, i) => {
     const key = sideColorKey(s.team, s.colorId);
-    const n = seen.get(key) ?? 0;
-    seen.set(key, n + 1);
-    return TINT_STEPS[Math.min(n, TINT_STEPS.length - 1)];
+    groups.set(key, [...(groups.get(key) ?? []), i]);
   });
+  const tints = sides.map(() => 0);
+  groups.forEach((indices) => {
+    [...indices]
+      .sort((x, y) => sides[y].year - sides[x].year || x - y)
+      .forEach((sideIndex, rank) => {
+        tints[sideIndex] = TINT_STEPS[Math.min(rank, TINT_STEPS.length - 1)];
+      });
+  });
+  return tints;
 };
 
 /** A team-colors object with every color lightened by `amount`. */

@@ -26,6 +26,17 @@ sessions (not just in a chat). Also mirrored in the PR description.
 
 ## Shipped
 
+- **Custom team colors** — done. Every team color palette (Games team and
+  opponent, Season trends, Team vs. Team, Multi-year SP+) ends in a "Custom
+  color" row: the system color picker (palette, and an eyedropper where the
+  browser has one) or a typed `#hex`, `#abc` or `rgb()`. A custom color's id is
+  its six hex digits, lowercase, no `#` (`teamColor=1a6b3c`), so it reads
+  cleanly in links; no palette id is six hex digits. `resolveColorOption`
+  (`src/utils/customColor.ts`) turns either kind of id into a palette entry,
+  building a custom color's tint and shade, and `getDisplayTeamColors` goes
+  through it, so charts, embeds and the page accent need nothing of their own.
+  The picker commits when its dialog closes, not on every drag step.
+
 - **Team vs. Team across seasons, up to three sides** — done. Each side picks
   its own season, so a team can be set against itself (2023 Alabama vs. 2024
   Alabama), and a third side is optional. Labels stay bare school names while
@@ -38,9 +49,12 @@ sessions (not just in a chat). Also mirrored in the PR description.
     dropdown, so the reader can change it. Because the dash now belongs to the
     side, SR vs. XR and rush vs. pass within a side are told apart by shade and
     point shape (circle vs. triangle) instead of the old dashed XR/pass lines.
-  - Bars can't be dashed in Chart.js, so a side whose color is already taken is
-    mixed toward white (box-score header rule and player bars follow). Sides
-    with colors of their own draw exactly as before.
+  - Bars can't be dashed in Chart.js, so sides that share a color are told
+    apart by tint: the newest season keeps the full color and each older one
+    is mixed toward white (2024 → 2025 → 2026 reads pale to rich, whatever
+    slots they're in; same-season ties step lighter left to right). The
+    box-score header rule and player bars follow. Sides with colors of their
+    own draw exactly as before.
   - Not done: the same team-season twice with different game picks (first half
     vs. second half). The labels would collide; it needs a per-side name.
 

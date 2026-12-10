@@ -78,7 +78,7 @@ export const useCompareChartData = (views: CompareSideView[]) =>
     if (views.length < 2 || views.some((v) => !v.side.allPlays.length)) return null;
 
     const labels = sideLabels(views.map((v) => v.side));
-    const tints = barTints(views.map((v) => ({ team: v.side.team, colorId: v.colorId })));
+    const tints = barTints(views.map((v) => ({ team: v.side.team, year: v.side.year, colorId: v.colorId })));
 
     const sides = views.map((v, i) => {
       const { side } = v;

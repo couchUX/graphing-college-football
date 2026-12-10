@@ -734,7 +734,7 @@ const TeamCompareView: React.FC<TeamCompareViewProps> = ({
   const labels = useMemo(() => sideLabels(loadedSides), [loadedSides]);
   const title = useMemo(() => compareTitle(loadedSides), [loadedSides]);
   const tints = useMemo(
-    () => barTints(result?.sides.map((l) => ({ team: l.side.team, colorId: draw[l.key].colorId })) ?? []),
+    () => barTints(result?.sides.map((l) => ({ team: l.side.team, year: l.side.year, colorId: draw[l.key].colorId })) ?? []),
     [result, draw],
   );
 

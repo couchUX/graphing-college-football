@@ -10,6 +10,8 @@ import {
 } from "../services/api";
 import { CURRENT_SEASON, SEASON_YEARS } from "../constants/seasons";
 import { colorPalette } from "../utils/colorPalette";
+import { resolveColorOption } from "../utils/customColor";
+import CustomColorField from "./CustomColorField";
 import { getPostseasonLabel } from "../utils/postseasonLabel";
 import { getTeamColors } from "../utils/teamColors";
 
@@ -425,9 +427,7 @@ const SeasonSelector: React.FC<SeasonSelectorProps> = ({
 															.replace(/rgba\(([^)]+)\)/, "rgb($1)")
 															.replace(", 0.8", "");
 													}
-													const customColor = colorPalette.find(
-														(c) => c.id === selectedTeamColor,
-													);
+													const customColor = resolveColorOption(selectedTeamColor);
 													return customColor ? customColor.primary : "#6B7280";
 												})(),
 											}}
@@ -543,6 +543,14 @@ const SeasonSelector: React.FC<SeasonSelectorProps> = ({
 												/>
 											))}
 										</div>
+										<CustomColorField
+											value={selectedTeamColor}
+											seed={resolveColorOption(selectedTeamColor)?.primary ?? getTeamColors(selectedTeam.school).success}
+											onCommit={(id) => {
+												setSelectedTeamColor(id);
+												setShowTeamColorPicker(false);
+											}}
+										/>
 									</div>
 								)}
 							</div>
