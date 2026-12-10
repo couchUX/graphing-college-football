@@ -1,33 +1,39 @@
 import type React from 'react';
 import type { AveragedBoxScore, AveragedBoxScoreStat, BoxScoreMode } from '../utils/seasonBoxScoreMetrics';
-import { getDisplayTeamColors } from '../utils/displayTeamColors';
 import { buildBoxScoreEmbedHtml } from '../utils/boxScoreEmbed';
-import { SeasonBoxScoreTable } from './SeasonAdvancedBoxScore';
 import ShareMenu from './ShareMenu';
 
+/** One column of the comparison: a team-season and the stats it put up. */
+export interface CompareBoxScoreSide {
+  label: string;
+  /** Header underline color — the side's bar color, so the two agree. */
+  color: string;
+  stats: AveragedBoxScore;
+}
+
 interface CompareBoxScoreProps {
-  teamA: string;
-  teamB: string;
-  statsA: AveragedBoxScore;
-  statsB: AveragedBoxScore;
-  colorA: string;
-  colorB: string;
-  year: number;
+  sides: CompareBoxScoreSide[];
+  /** Under the embed's title, e.g. "Alabama vs. Georgia - 2025 Season". */
+  subtitle: string;
+  /** The table's own heading cell, e.g. "2025 Season" or "Season". */
+  seasonLabel: string;
+  /** "See all charts" target for the embed: this comparison. */
+  sourceUrl: string;
   mode: BoxScoreMode;
   onModeChange: (mode: BoxScoreMode) => void;
 }
 
-// Pair each team's own value (teamValue) into one stat row so the two teams are
-// compared directly, reusing SeasonBoxScoreTable's styling (team column +
-// right-hand column repurposed as Team B instead of "Opponents").
-const mergeStats = (
-  a: AveragedBoxScoreStat[],
-  b: AveragedBoxScoreStat[],
-): AveragedBoxScoreStat[] =>
-  a.map((stat, i) => ({
+interface Row {
+  label: string;
+  values: (string | number)[];
+}
+
+// Each side's own value (teamValue) for every stat, lined up into one row so
+// the teams are compared directly.
+const mergeStats = (perSide: AveragedBoxScoreStat[][]): Row[] =>
+  (perSide[0] ?? []).map((stat, i) => ({
     label: stat.label,
-    teamValue: stat.teamValue,
-    oppValue: b[i]?.teamValue ?? '—',
+    values: perSide.map((stats) => stats[i]?.teamValue ?? '—'),
   }));
 
 const ModeToggle: React.FC<{ mode: BoxScoreMode; onModeChange: (m: BoxScoreMode) => void }> = ({
@@ -59,47 +65,91 @@ const ModeToggle: React.FC<{ mode: BoxScoreMode; onModeChange: (m: BoxScoreMode)
   </div>
 );
 
+// Same look as Season trends' SeasonBoxScoreTable, with one value column per
+// side instead of a fixed team/opponents pair.
+const CompareTable: React.FC<{
+  rows: Row[];
+  title: string;
+  sides: CompareBoxScoreSide[];
+  isFirst: boolean;
+}> = ({ rows, title, sides, isFirst }) => {
+  // Three value columns have to fit beside the stat names on a phone.
+  const colWidth = sides.length > 2 ? 'w-20 sm:w-24' : 'w-24';
+  return (
+    <div
+      className={`bg-white overflow-hidden ${
+        isFirst
+          ? 'rounded-none md:rounded-lg border border-neutral-200'
+          : 'rounded-b-lg md:rounded-lg border-0 border-l border-r border-b border-neutral-200 md:border'
+      }`}
+    >
+      <table className="min-w-full table-fixed">
+        <colgroup>
+          <col className="w-auto" />
+          {sides.map((side) => (
+            <col key={side.label} className={colWidth} />
+          ))}
+        </colgroup>
+        <thead className={isFirst ? '' : 'hidden md:table-header-group'}>
+          <tr className="bg-neutral-600 text-white">
+            <th
+              className="px-4 py-3 text-left text-sm font-semibold border-b-4"
+              style={{ borderBottomColor: '#475569' }}
+            >
+              {title}
+            </th>
+            {sides.map((side) => (
+              <th
+                key={side.label}
+                className="px-2 sm:px-4 py-3 text-center text-sm font-semibold border-b-4"
+                style={{ borderBottomColor: side.color || '#6b7280' }}
+              >
+                {side.label}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-neutral-200">
+          {rows.map((row, index) => (
+            <tr key={row.label} className={index % 2 === 0 ? 'bg-white' : 'bg-neutral-50'}>
+              <td className="px-4 py-3 text-sm font-medium text-neutral-900">{row.label}</td>
+              {row.values.map((value, i) => (
+                <td key={i} className="px-2 sm:px-4 py-3 text-sm text-neutral-900 text-center font-semibold">
+                  {value}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+};
+
 const CompareBoxScore: React.FC<CompareBoxScoreProps> = ({
-  teamA,
-  teamB,
-  statsA,
-  statsB,
-  colorA,
-  colorB,
-  year,
+  sides,
+  subtitle,
+  seasonLabel,
+  sourceUrl,
   mode,
   onModeChange,
 }) => {
-  const teamAColor = getDisplayTeamColors(teamA, colorA).success;
-  const oppColor = getDisplayTeamColors(teamB, colorB).success;
-  const first = mergeStats(statsA.firstTableStats, statsB.firstTableStats);
-  const second = mergeStats(statsA.secondTableStats, statsB.secondTableStats);
+  const first = mergeStats(sides.map((s) => s.stats.firstTableStats));
+  const second = mergeStats(sides.map((s) => s.stats.secondTableStats));
   const modeLabel = mode === 'totals' ? 'Total' : 'Avg';
 
-  const buildEmbed = () => {
-    // Link back to this exact comparison (same params TeamCompareView persists).
-    const params = new URLSearchParams();
-    params.set('view', 'compare');
-    params.set('aTeam', teamA);
-    params.set('bTeam', teamB);
-    params.set('compareYear', String(year));
-    if (colorA !== 'default') params.set('aColor', colorA);
-    if (colorB !== 'default') params.set('bColor', colorB);
-
-    return buildBoxScoreEmbedHtml({
+  const buildEmbed = () =>
+    buildBoxScoreEmbedHtml({
       // Reflect the calculation mode the table is currently showing.
       title: `Box Score (${mode === 'totals' ? 'Totals' : 'Averages'})`,
-      subtitle: `${teamA} vs. ${teamB} - ${year} Season`,
-      sourceUrl: `https://graphingcollegefootball.com/trends?${params.toString()}`,
-      left: { label: teamA, color: teamAColor || '#6b7280' },
-      right: { label: teamB, color: oppColor || '#9CA3AF' },
-      rows: [...first, ...second].map(stat => ({
-        label: stat.label,
-        leftValue: String(stat.teamValue),
-        rightValue: String(stat.oppValue),
+      subtitle,
+      sourceUrl,
+      columns: sides.map((s) => ({ label: s.label, color: s.color || '#6b7280' })),
+      rows: [...first, ...second].map((row) => ({
+        label: row.label,
+        values: row.values.map(String),
       })),
     });
-  };
 
   return (
     <div id="box-score" data-share-card className="mb-8">
@@ -126,28 +176,10 @@ const CompareBoxScore: React.FC<CompareBoxScoreProps> = ({
 
         <div className="flex flex-col md:flex-row gap-0 md:gap-6">
           <div className="flex-1">
-            <SeasonBoxScoreTable
-              stats={first}
-              team={teamA}
-              tableTitle={`${year} Season (${modeLabel})`}
-              selectedTeamColor={colorA}
-              gamesCount={0}
-              isFirst={true}
-              oppLabel={teamB}
-              oppColor={oppColor}
-            />
+            <CompareTable rows={first} title={`${seasonLabel} (${modeLabel})`} sides={sides} isFirst={true} />
           </div>
           <div className="flex-1">
-            <SeasonBoxScoreTable
-              stats={second}
-              team={teamA}
-              tableTitle="Stats (cont'd)"
-              selectedTeamColor={colorA}
-              gamesCount={0}
-              isFirst={false}
-              oppLabel={teamB}
-              oppColor={oppColor}
-            />
+            <CompareTable rows={second} title="Stats (cont'd)" sides={sides} isFirst={false} />
           </div>
         </div>
       </div>

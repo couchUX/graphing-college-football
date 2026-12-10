@@ -1,6 +1,6 @@
 // Shared builder for the box-score "copy embed code" HTML — a self-contained
-// CMS-safe table (two value columns) used by both the Season-trends box score
-// (team vs. opponents) and the Team-vs-Team box score (team A vs. team B).
+// CMS-safe table used by both the Season-trends box score (team vs. opponents)
+// and the Team-vs-Team box score (two or three teams, one column each).
 
 export interface BoxScoreEmbedColumn {
   label: string;
@@ -10,8 +10,8 @@ export interface BoxScoreEmbedColumn {
 
 export interface BoxScoreEmbedRow {
   label: string;
-  leftValue: string;
-  rightValue: string;
+  /** One value per column, in column order. */
+  values: string[];
 }
 
 export interface BoxScoreEmbedOptions {
@@ -19,8 +19,7 @@ export interface BoxScoreEmbedOptions {
   subtitle: string;
   /** "See all charts" footer link target. */
   sourceUrl: string;
-  left: BoxScoreEmbedColumn;
-  right: BoxScoreEmbedColumn;
+  columns: BoxScoreEmbedColumn[];
   rows: BoxScoreEmbedRow[];
 }
 
@@ -38,8 +37,7 @@ export const buildBoxScoreEmbedHtml = ({
   title,
   subtitle,
   sourceUrl,
-  left,
-  right,
+  columns,
   rows,
 }: BoxScoreEmbedOptions): string => {
   const statsRows = rows
@@ -47,8 +45,9 @@ export const buildBoxScoreEmbedHtml = ({
       (row, index) => `
     <tr class="${index % 2 === 0 ? 'bg-white' : 'bg-neutral-50'}">
       <td class="px-4 py-3 text-sm font-medium text-neutral-900">${escapeHtml(row.label)}</td>
-      <td class="px-4 py-3 text-sm text-neutral-900 text-center font-semibold">${escapeHtml(row.leftValue)}</td>
-      <td class="px-4 py-3 text-sm text-neutral-900 text-center font-semibold">${escapeHtml(row.rightValue)}</td>
+      ${row.values
+        .map(value => `<td class="px-4 py-3 text-sm text-neutral-900 text-center font-semibold">${escapeHtml(value)}</td>`)
+        .join('\n      ')}
     </tr>
   `
     )
@@ -177,14 +176,14 @@ export const buildBoxScoreEmbedHtml = ({
             <table>
                 <colgroup>
                     <col class="col-stat" />
-                    <col class="col-team" />
-                    <col class="col-team" />
+                    ${columns.map(() => '<col class="col-team" />').join('\n                    ')}
                 </colgroup>
                 <thead>
                     <tr>
                         <th class="stat-header">Stats</th>
-                        <th style="border-bottom-color: ${escapeHtml(left.color || '#6b7280')}; text-align: center;">${escapeHtml(left.label)}</th>
-                        <th style="border-bottom-color: ${escapeHtml(right.color || '#9CA3AF')}; text-align: center;">${escapeHtml(right.label)}</th>
+                        ${columns
+                          .map(col => `<th style="border-bottom-color: ${escapeHtml(col.color || '#6b7280')}; text-align: center;">${escapeHtml(col.label)}</th>`)
+                          .join('\n                        ')}
                     </tr>
                 </thead>
                 <tbody>

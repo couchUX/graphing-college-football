@@ -26,6 +26,24 @@ sessions (not just in a chat). Also mirrored in the PR description.
 
 ## Shipped
 
+- **Team vs. Team across seasons, up to three sides** — done. Each side picks
+  its own season, so a team can be set against itself (2023 Alabama vs. 2024
+  Alabama), and a third side is optional. Labels stay bare school names while
+  every side shares a season and become "2024 Alabama" once they don't; player
+  bars get a `'24` tag. Same team *and* season twice is refused. Telling sides
+  apart (`src/utils/compareSides.ts`):
+  - Lines: each side has a line style (solid/dashed/dotted). A side drawn in a
+    color another side already uses gets the next free style when its team or
+    color is picked, or when a link restores it without one — visible in its
+    dropdown, so the reader can change it. Because the dash now belongs to the
+    side, SR vs. XR and rush vs. pass within a side are told apart by shade and
+    point shape (circle vs. triangle) instead of the old dashed XR/pass lines.
+  - Bars can't be dashed in Chart.js, so a side whose color is already taken is
+    mixed toward white (box-score header rule and player bars follow). Sides
+    with colors of their own draw exactly as before.
+  - Not done: the same team-season twice with different game picks (first half
+    vs. second half). The labels would collide; it needs a per-side name.
+
 - **Garbage-time filter** — done. A play snapped with a margin over 38/28/22/16
   (Q1–Q4) is garbage time; overtime never is, and plays count again after a
   comeback. "Exclude garbage time" is on by default on Games, Season trends
@@ -194,9 +212,11 @@ sessions (not just in a chat). Also mirrored in the PR description.
 
 - **URL routing / shareable state for Team Trends sub-tabs** — done. The active
   sub-tab persists via `?view=compare|spTrends` (default `season` omitted).
-  Team vs. Team encodes both teams, each team's color, the year, and each team's
-  selected games (`aTeam`/`bTeam`/`aColor`/`bColor`/`year`/`aGames`/`bGames`,
-  indices into each team's schedule) and auto-runs the comparison when restored.
+  Team vs. Team encodes each side's team, season, color, line style and
+  selected games (`aTeam`/`aYear`/`aColor`/`aStyle`/`aGames`, likewise `b…` and
+  the optional `c…`; games are indices into that side's schedule) and auto-runs
+  the comparison when restored. Older two-team links carry one `compareYear`,
+  which still seeds any side without a year of its own.
   Multi-year SP+ persists `spTeam`. `SeasonSelector` preserves foreign params so
   these survive tab switches. Generic read/write helpers in
   `src/utils/urlState.ts`; the game-index encoding stays in `trendsUrl.ts`.

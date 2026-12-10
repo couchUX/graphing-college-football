@@ -30,12 +30,13 @@ const generateSeasonBoxScoreEmbed = (
     title: `Season Box Score (${modeLabel})`,
     subtitle: `${teamName} - ${year} Season (${gamesCount} games)`,
     sourceUrl: trendsUrl,
-    left: { label: teamName, color: teamColors.success || '#6b7280' },
-    right: { label: 'Opponents', color: '#9CA3AF' },
+    columns: [
+      { label: teamName, color: teamColors.success || '#6b7280' },
+      { label: 'Opponents', color: '#9CA3AF' },
+    ],
     rows: allStats.map(stat => ({
       label: stat.label,
-      leftValue: String(stat.teamValue),
-      rightValue: String(stat.oppValue),
+      values: [String(stat.teamValue), String(stat.oppValue)],
     })),
   });
 };
