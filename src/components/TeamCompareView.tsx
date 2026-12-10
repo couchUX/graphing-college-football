@@ -358,9 +358,9 @@ const YearSelect: React.FC<{ value: number; onChange: (y: number) => void; label
   onChange,
   label,
 }) => (
-  <div className="w-auto">
+  <div className="w-auto flex-shrink-0">
     <label className="block text-sm font-medium text-neutral-700 mb-2">
-      Season
+      Year
       <span className="sr-only"> for {label}</span>
     </label>
     <select
@@ -852,28 +852,31 @@ const TeamCompareView: React.FC<TeamCompareViewProps> = ({
       <div className="config-panel mb-7 sm:mb-8">
         <div className="flex flex-col gap-4">
           {shownKeys.map((key) => (
-            // Team and its line style stay together; phones put season and
-            // games on the next line. From sm up, one row per side.
-            <div key={key} className="flex flex-wrap items-end gap-4 sm:flex-nowrap">
-              <div className="flex w-full min-w-0 items-end gap-2 sm:w-auto sm:flex-1">
-                <TeamPicker
-                  label={SIDE_NAMES[key]}
-                  value={teams[key]}
-                  onChange={(team) => setTeam(key, team)}
-                  teams={teamList}
-                  loading={loadingTeams}
-                  placeholder={SIDE_PLACEHOLDERS[key]}
-                  colorId={draw[key].colorId}
-                  onColorChange={(colorId) => setColor(key, colorId)}
-                />
-                <LineStylePicker
-                  value={draw[key].lineStyle}
-                  onChange={(style) => setLineStyle(key, style)}
-                  color={swatchColor(key)}
-                  sideName={SIDE_NAMES[key]}
-                />
+            // Year, then the team with its line style beside the color swatch,
+            // as on Season trends. Below lg the games drop to their own line,
+            // so the team name never gets squeezed.
+            <div key={key} className="flex flex-wrap items-end gap-4 lg:flex-nowrap">
+              <div className="flex w-full min-w-0 items-end gap-2 sm:gap-4 lg:flex-1">
+                <YearSelect value={years[key]} onChange={(y) => setYear(key, y)} label={SIDE_NAMES[key]} />
+                <div className="flex min-w-0 flex-1 items-end gap-2">
+                  <TeamPicker
+                    label={SIDE_NAMES[key]}
+                    value={teams[key]}
+                    onChange={(team) => setTeam(key, team)}
+                    teams={teamList}
+                    loading={loadingTeams}
+                    placeholder={SIDE_PLACEHOLDERS[key]}
+                    colorId={draw[key].colorId}
+                    onColorChange={(colorId) => setColor(key, colorId)}
+                  />
+                  <LineStylePicker
+                    value={draw[key].lineStyle}
+                    onChange={(style) => setLineStyle(key, style)}
+                    color={swatchColor(key)}
+                    sideName={SIDE_NAMES[key]}
+                  />
+                </div>
               </div>
-              <YearSelect value={years[key]} onChange={(y) => setYear(key, y)} label={SIDE_NAMES[key]} />
               <GameMultiSelect
                 label={`${SIDE_NAMES[key]} games`}
                 teamName={teams[key]?.school ?? ''}
@@ -887,16 +890,16 @@ const TeamCompareView: React.FC<TeamCompareViewProps> = ({
                 <button
                   type="button"
                   onClick={removeThird}
-                  className="inline-flex w-full items-center gap-1.5 text-sm text-neutral-500 hover:text-ink transition-colors sm:h-[46px] sm:w-6 sm:flex-shrink-0 sm:justify-center"
+                  className="inline-flex w-full items-center gap-1.5 text-sm text-neutral-500 hover:text-ink transition-colors lg:h-[46px] lg:w-6 lg:flex-shrink-0 lg:justify-center"
                   aria-label="Remove Team C"
                   title="Remove Team C"
                 >
                   <X className="h-4 w-4" aria-hidden="true" />
-                  <span className="sm:hidden">Remove Team C</span>
+                  <span className="lg:hidden">Remove Team C</span>
                 </button>
               )}
               {/* Keeps A and B lined up with C, whose row ends in its remove button. */}
-              {key !== 'c' && showThird && <span className="hidden sm:block sm:w-6 sm:flex-shrink-0" aria-hidden="true" />}
+              {key !== 'c' && showThird && <span className="hidden lg:block lg:w-6 lg:flex-shrink-0" aria-hidden="true" />}
             </div>
           ))}
 
