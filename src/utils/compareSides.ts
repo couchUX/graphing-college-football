@@ -3,6 +3,7 @@
 // once two of them can be the same team (Alabama 2023 vs. Alabama 2024).
 
 import { getDisplayTeamColors } from './displayTeamColors';
+import { isCustomColorId } from './customColor';
 
 export type SideKey = 'a' | 'b' | 'c';
 
@@ -87,11 +88,14 @@ export const tintColor = (color: string, amount: number): string => {
  * newest season keeps the full color and each older one steps lighter, so
  * 2024 → 2025 → 2026 Alabama reads pale to rich in chronological order,
  * whatever slots they sit in. Sides from the same season (two teams that
- * happen to share a color) step lighter left to right.
+ * happen to share a color) step lighter left to right. A custom color is the
+ * reader's own exact pick, so it is never faded and doesn't count toward
+ * another side's fade.
  */
 export const barTints = (sides: { team: string; year: number; colorId: string }[]): number[] => {
   const groups = new Map<string, number[]>();
   sides.forEach((s, i) => {
+    if (isCustomColorId(s.colorId)) return;
     const key = sideColorKey(s.team, s.colorId);
     groups.set(key, [...(groups.get(key) ?? []), i]);
   });
@@ -116,9 +120,16 @@ export const tintTeamColors = <T extends object>(colors: T, amount: number): T =
   return out as unknown as T;
 };
 
-/** The color a side's lines and bars are drawn in, normalized for comparing. */
-export const sideColorKey = (team: string, colorId: string): string =>
-  getDisplayTeamColors(team, colorId).success.replace(/\s+/g, '').toLowerCase();
+/**
+ * The color a side's lines and bars are drawn in, normalized for comparing:
+ * its RGB channels, so a palette's `rgba(…)` and a custom `#rrggbbaa` of the
+ * same color match.
+ */
+export const sideColorKey = (team: string, colorId: string): string => {
+  const color = getDisplayTeamColors(team, colorId).success;
+  const parsed = parseColor(color);
+  return parsed ? parsed.slice(0, 3).join(',') : color.replace(/\s+/g, '').toLowerCase();
+};
 
 /**
  * The line style a side should take once it's drawn in `colorKey`: its current

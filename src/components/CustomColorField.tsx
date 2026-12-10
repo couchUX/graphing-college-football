@@ -40,12 +40,17 @@ const CustomColorField: React.FC<CustomColorFieldProps> = ({ value, onCommit, on
   const pendingRef = useRef<string | null>(null);
   const timerRef = useRef<number | null>(null);
   const textId = useId();
+  // Text typed but not yet applied. The palette closes on mousedown outside,
+  // which unmounts this field before its text box ever blurs, so unmount
+  // applies it too.
+  const typedRef = useRef<string | null>(null);
 
   // Follow the color from outside (another pick, a restored link), but not
   // mid-drag: resetting the well while the picker is open would yank it back
   // to the last applied color under the reader's cursor.
   useEffect(() => {
     if (pendingRef.current !== null) return;
+    typedRef.current = null;
     setDraft(current);
     setText(isCustom ? current : '');
     setInvalid(false);
@@ -89,12 +94,17 @@ const CustomColorField: React.FC<CustomColorFieldProps> = ({ value, onCommit, on
     well.addEventListener('change', onClose);
     return () => {
       well.removeEventListener('change', onClose);
-      // The palette closed (a click elsewhere) with a pick still pending.
+      // The palette closed (a click elsewhere) with a pick still pending,
+      // or with a valid color typed but not yet applied.
       flush();
+      const typed = typedRef.current ? parseColorInput(typedRef.current) : null;
+      typedRef.current = null;
+      if (typed && typed !== valueRef.current) onCommitRef.current(typed);
     };
   }, []);
 
   const commitText = () => {
+    typedRef.current = null;
     if (!text.trim()) {
       setInvalid(false);
       return;
@@ -146,6 +156,7 @@ const CustomColorField: React.FC<CustomColorFieldProps> = ({ value, onCommit, on
           value={text}
           onChange={(e) => {
             setText(e.target.value);
+            typedRef.current = e.target.value;
             if (invalid) setInvalid(false);
           }}
           onBlur={commitText}

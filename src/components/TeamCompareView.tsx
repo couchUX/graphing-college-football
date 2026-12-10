@@ -33,6 +33,7 @@ import {
   type LineStyle,
   type SideKey,
 } from '../utils/compareSides';
+import { isCustomColorId } from '../utils/customColor';
 import TeamPicker from './TeamPicker';
 import GameMultiSelect from './GameMultiSelect';
 import CompareBoxScore from './CompareBoxScore';
@@ -774,8 +775,9 @@ const TeamCompareView: React.FC<TeamCompareViewProps> = ({
     });
     const garbageTime = garbageTimeParamValue(excludeGarbageTime);
     if (garbageTime) params.set(GARBAGE_TIME_PARAM, garbageTime);
+    if (!fadeShared) params.set('compareFade', 'off');
     return `https://graphingcollegefootball.com/trends?${params.toString()}`;
-  }, [result, draw, excludeGarbageTime]);
+  }, [result, draw, excludeGarbageTime, fadeShared]);
 
   const embedSubtitle = title.year ? `${title.matchup} - ${title.year} Season` : title.matchup;
 
@@ -867,9 +869,10 @@ const TeamCompareView: React.FC<TeamCompareViewProps> = ({
       note: 'Faded on bar charts: an older season sharing this color. Pick a custom color, or turn off fading, to draw it as picked.',
     };
   };
-  /** Whether any two teams on the panel would draw in the same color. */
+  /** Whether any two teams on the panel would fade: same color, neither custom. */
+  const fadeableKeys = panelKeys.filter((k) => !isCustomColorId(draw[k].colorId));
   const colorsShared =
-    new Set(panelKeys.map((k) => sideColorKey(teams[k]!.school, draw[k].colorId))).size < panelKeys.length;
+    new Set(fadeableKeys.map((k) => sideColorKey(teams[k]!.school, draw[k].colorId))).size < fadeableKeys.length;
 
   /** A side's sample line color, for its line-style picker. */
   const swatchColor = (key: SideKey) =>
