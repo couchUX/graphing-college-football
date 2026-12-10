@@ -35,7 +35,9 @@ sessions (not just in a chat). Also mirrored in the PR description.
   (`src/utils/customColor.ts`) turns either kind of id into a palette entry,
   building a custom color's tint and shade, and `getDisplayTeamColors` goes
   through it, so charts, embeds and the page accent need nothing of their own.
-  The picker commits when its dialog closes, not on every drag step.
+  A pick applies while the system picker is still open (after a 200ms pause in
+  the drag, not at every step), and anything pending is applied when the
+  picker or the palette around it closes, so clicking away never drops it.
 
 - **Team vs. Team across seasons, up to three sides** — done. Each side picks
   its own season, so a team can be set against itself (2023 Alabama vs. 2024
@@ -49,12 +51,18 @@ sessions (not just in a chat). Also mirrored in the PR description.
     dropdown, so the reader can change it. Because the dash now belongs to the
     side, SR vs. XR and rush vs. pass within a side are told apart by shade and
     point shape (circle vs. triangle) instead of the old dashed XR/pass lines.
-  - Bars can't be dashed in Chart.js, so sides that share a color are told
-    apart by tint: the newest season keeps the full color and each older one
-    is mixed toward white (2024 → 2025 → 2026 reads pale to rich, whatever
-    slots they're in; same-season ties step lighter left to right). The
-    box-score header rule and player bars follow. Sides with colors of their
-    own draw exactly as before.
+  - Bars can't be dashed in Chart.js, so sides that share a color can be told
+    apart by tint — "Fade older seasons that share a color", a checkbox beside
+    Compare, on by default (`compareFade=off` in the link when it isn't). The
+    newest season keeps the full color and each older one is mixed toward
+    white (2024 → 2025 → 2026 reads pale to rich, whatever slots they're in;
+    same-season ties step lighter left to right). The team's color swatch shows
+    the faded color, so it matches the bars; the box-score header rule and
+    player bars follow too. Off, or with a custom color per side, every side
+    draws exactly as picked.
+  - The per-game line charts' x-axis is the week of the season (then the
+    postseason games in date order), not a game count: counting games only
+    lined sides up when their byes fell in the same weeks.
   - Not done: the same team-season twice with different game picks (first half
     vs. second half). The labels would collide; it needs a per-side name.
 

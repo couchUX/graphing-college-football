@@ -99,7 +99,7 @@ const loadTeamSeason = async (
     games: result.games,
     allPlays,
     perGamePlays,
-    allGameIds: fullSchedule.map((g) => g.id),
+    schedule: fullSchedule,
   };
 };
 
@@ -424,6 +424,13 @@ const TeamCompareView: React.FC<TeamCompareViewProps> = ({
     setBoxScoreMode(mode);
     writeParams({ compareBoxMode: mode === 'totals' ? mode : null });
   };
+  // Fade older seasons that share a color (bars only; lines have their dash).
+  // On by default, so the link carries it only when it's off.
+  const [fadeShared, setFadeShared] = useState<boolean>(() => readParams().get('compareFade') !== 'off');
+  const handleFadeSharedChange = (fade: boolean) => {
+    setFadeShared(fade);
+    writeParams({ compareFade: fade ? null : 'off' });
+  };
 
   const [initialPlayerViews] = useState(() => ({
     rushers: readPlayerView(PLAYER_VIEW_PARAMS.rushers),
@@ -661,7 +668,7 @@ const TeamCompareView: React.FC<TeamCompareViewProps> = ({
       })),
     [countedSides, draw],
   );
-  const chartData = useCompareChartData(views);
+  const chartData = useCompareChartData(views, fadeShared);
 
   // Each team's own offense: the only plays a comparison counts.
   const garbagePlays = useMemo(
@@ -734,8 +741,11 @@ const TeamCompareView: React.FC<TeamCompareViewProps> = ({
   const labels = useMemo(() => sideLabels(loadedSides), [loadedSides]);
   const title = useMemo(() => compareTitle(loadedSides), [loadedSides]);
   const tints = useMemo(
-    () => barTints(result?.sides.map((l) => ({ team: l.side.team, year: l.side.year, colorId: draw[l.key].colorId })) ?? []),
-    [result, draw],
+    () =>
+      fadeShared
+        ? barTints(result?.sides.map((l) => ({ team: l.side.team, year: l.side.year, colorId: draw[l.key].colorId })) ?? [])
+        : (result?.sides.map(() => 0) ?? []),
+    [result, draw, fadeShared],
   );
 
   const averaged = useMemo(
@@ -842,6 +852,25 @@ const TeamCompareView: React.FC<TeamCompareViewProps> = ({
         }))
       : null;
 
+  // The fade as the panel stands (before Compare), so each team's swatch shows
+  // the bar color it will actually get.
+  const panelKeys = shownKeys.filter((k) => teams[k]);
+  const panelTints = fadeShared
+    ? barTints(panelKeys.map((k) => ({ team: teams[k]!.school, year: years[k], colorId: draw[k].colorId })))
+    : panelKeys.map(() => 0);
+  const fadedSwatch = (key: SideKey): { color: string; note: string } | undefined => {
+    const i = panelKeys.indexOf(key);
+    const tint = i >= 0 ? panelTints[i] : 0;
+    if (!tint) return undefined;
+    return {
+      color: tintColor(getDisplayTeamColors(teams[key]!.school, draw[key].colorId).success, tint),
+      note: 'Faded on bar charts: an older season sharing this color. Pick a custom color, or turn off fading, to draw it as picked.',
+    };
+  };
+  /** Whether any two teams on the panel would draw in the same color. */
+  const colorsShared =
+    new Set(panelKeys.map((k) => sideColorKey(teams[k]!.school, draw[k].colorId))).size < panelKeys.length;
+
   /** A side's sample line color, for its line-style picker. */
   const swatchColor = (key: SideKey) =>
     teams[key] ? getDisplayTeamColors(teams[key]!.school, draw[key].colorId).success : '#A8A29E';
@@ -868,6 +897,8 @@ const TeamCompareView: React.FC<TeamCompareViewProps> = ({
                     placeholder={SIDE_PLACEHOLDERS[key]}
                     colorId={draw[key].colorId}
                     onColorChange={(colorId) => setColor(key, colorId)}
+                    displayColor={fadedSwatch(key)?.color}
+                    displayColorNote={fadedSwatch(key)?.note}
                   />
                   <LineStylePicker
                     value={draw[key].lineStyle}
@@ -903,7 +934,7 @@ const TeamCompareView: React.FC<TeamCompareViewProps> = ({
             </div>
           ))}
 
-          <div className="flex flex-col-reverse gap-3 sm:flex-row sm:items-center">
+          <div className="flex flex-col-reverse gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-6">
             <div className="w-full sm:w-auto sm:flex-shrink-0">
               <button
                 onClick={() => handleCompare()}
@@ -920,6 +951,20 @@ const TeamCompareView: React.FC<TeamCompareViewProps> = ({
                 )}
               </button>
             </div>
+            <label
+              className={`inline-flex items-center gap-2 text-sm transition-colors ${
+                colorsShared ? 'text-neutral-700' : 'text-neutral-500'
+              }`}
+              title="When teams share a color, the newest season keeps it and older seasons are drawn lighter on the bar charts. Lines use their line style instead."
+            >
+              <input
+                type="checkbox"
+                checked={fadeShared}
+                onChange={(e) => handleFadeSharedChange(e.target.checked)}
+                className="h-4 w-4 rounded border-neutral-300 accent-[var(--accent)]"
+              />
+              Fade older seasons that share a color
+            </label>
             {!showThird && (
               <button
                 type="button"

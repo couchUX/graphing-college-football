@@ -538,10 +538,8 @@ const GameSelector: React.FC<GameSelectorProps> = ({
                     <CustomColorField
                       value={selectedTeamColor}
                       seed={resolveColorOption(selectedTeamColor)?.primary ?? getTeamColors(selectedTeam.school).success}
-                      onCommit={(id) => {
-                        setSelectedTeamColor(id);
-                        setShowTeamColorPicker(false);
-                      }}
+                      onCommit={(id) => setSelectedTeamColor(id)}
+                      onDone={() => setShowTeamColorPicker(false)}
                     />
                   </div>
                 )}
@@ -682,10 +680,8 @@ const GameSelector: React.FC<GameSelectorProps> = ({
                 <CustomColorField
                   value={selectedOpponentColor}
                   seed={resolveColorOption(selectedOpponentColor)?.primary ?? getTeamColors(opponentTeam).success}
-                  onCommit={(id) => {
-                    setSelectedOpponentColor(id);
-                    setShowOpponentColorPicker(false);
-                  }}
+                  onCommit={(id) => setSelectedOpponentColor(id)}
+                  onDone={() => setShowOpponentColorPicker(false)}
                 />
               </div>
             )}

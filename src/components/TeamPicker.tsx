@@ -20,6 +20,10 @@ interface TeamPickerProps {
   // swatch is rendered inside the input that opens a palette dropdown.
   colorId?: string;
   onColorChange?: (colorId: string) => void;
+  // What the inline swatch shows when the color drawn isn't simply the one
+  // picked (Team vs. Team fading an older season that shares its color).
+  displayColor?: string;
+  displayColorNote?: string;
   // When provided and a team is selected, a "Clear" link is shown in this
   // field's label row so optional pickers can be reset back to empty.
   onClear?: () => void;
@@ -42,6 +46,8 @@ const TeamPicker: React.FC<TeamPickerProps> = ({
   placeholder = 'e.g., Alabama',
   colorId,
   onColorChange,
+  displayColor,
+  displayColorNote,
   onClear,
 }) => {
   const inputId = useId();
@@ -118,13 +124,13 @@ const TeamPicker: React.FC<TeamPickerProps> = ({
                 <button
                   type="button"
                   className="w-5 h-5 rounded border border-neutral-200 cursor-pointer hover:scale-110 transition-transform"
-                  style={{ backgroundColor: swatchColor }}
+                  style={{ backgroundColor: displayColor ?? swatchColor }}
                   onClick={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
                     setShowColorPicker((s) => !s);
                   }}
-                  title="Team chart color"
+                  title={displayColorNote ?? 'Team chart color'}
                   aria-label="Choose team chart color"
                 />
               )}
@@ -216,10 +222,8 @@ const TeamPicker: React.FC<TeamPickerProps> = ({
               <CustomColorField
                 value={colorId ?? 'default'}
                 seed={swatchColor}
-                onCommit={(id) => {
-                  onColorChange?.(id);
-                  setShowColorPicker(false);
-                }}
+                onCommit={(id) => onColorChange?.(id)}
+                onDone={() => setShowColorPicker(false)}
               />
             </div>
           )}

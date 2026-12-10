@@ -26,10 +26,10 @@ export interface CompareSide {
   games: TeamGame[];
   allPlays: PlayData[];
   perGamePlays: Map<number, PlayData[]>;
-  // Game ids of the team's full (unfiltered) completed schedule, in
-  // chronological order. Used to place per-game points at their real schedule
-  // slot so a filtered-out game leaves a gap instead of shifting later games up.
-  allGameIds: number[];
+  // The team's full (unfiltered) completed schedule. Per-game points are
+  // placed by week from it, so a bye or a filtered-out game leaves a gap
+  // instead of shifting later games up.
+  schedule: TeamGame[];
 }
 
 /** A loaded side plus how the reader asked for it to be drawn. */
@@ -70,15 +70,19 @@ const perGameSplits = (side: CompareSide) =>
  * How the sides stay apart when two are the same team: on line charts, each
  * side's own line style (solid/dashed/dotted); within a side, SR vs. XR and
  * rush vs. pass are told apart by shade and point shape (circle vs. triangle).
- * On bars, which can't be dashed, a side whose color another side already uses
- * is drawn in a lighter tint.
+ * On bars, which can't be dashed, sides that share a color can fade (the
+ * reader's choice, `fadeShared`): the newest season keeps the full color and
+ * older ones are drawn lighter. With it off, every side draws in exactly the
+ * color picked for it.
  */
-export const useCompareChartData = (views: CompareSideView[]) =>
+export const useCompareChartData = (views: CompareSideView[], fadeShared = true) =>
   useMemo(() => {
     if (views.length < 2 || views.some((v) => !v.side.allPlays.length)) return null;
 
     const labels = sideLabels(views.map((v) => v.side));
-    const tints = barTints(views.map((v) => ({ team: v.side.team, year: v.side.year, colorId: v.colorId })));
+    const tints = fadeShared
+      ? barTints(views.map((v) => ({ team: v.side.team, year: v.side.year, colorId: v.colorId })))
+      : views.map(() => 0);
 
     const sides = views.map((v, i) => {
       const { side } = v;
@@ -96,10 +100,7 @@ export const useCompareChartData = (views: CompareSideView[]) =>
         perGame: calculatePerGameMetrics(side.perGamePlays, side.games, side.team),
         splits: perGameSplits(side),
         offensePlays: side.allPlays.filter((p) => p.offense === side.team),
-        // gameId -> slot (index within this side's own full schedule). Kept
-        // per side: a game two sides played against each other shares one id
-        // but sits at a different slot in each schedule.
-        slotById: new Map(side.allGameIds.map((id, slot) => [id, slot])),
+
       };
     });
 
@@ -160,11 +161,36 @@ export const useCompareChartData = (views: CompareSideView[]) =>
     const performanceByDistance = bar('distance');
 
     // ===== Line charts (per-game trends) =====
-    // Place each game at its slot in that team's full schedule so filtering out
-    // games leaves a gap rather than shifting later games up; the sides line
-    // up by game ordinal ("Game N"), roughly matching by time.
-    const slotCount = Math.max(...sides.map((s) => Math.max(s.side.allGameIds.length, s.perGame.length)));
-    const gameLabels = Array.from({ length: slotCount }, (_, i) => `Game ${i + 1}`);
+    // The x-axis is the calendar of the season, not a game count: one slot per
+    // regular-season week (byes and filtered-out games stay empty, so every
+    // side's week 5 sits over week 5), then the postseason games in date order.
+    // Counting games instead lines sides up only when their byes happen to fall
+    // in the same weeks.
+    const isRegular = (g: TeamGame) => g.seasonType === 'regular';
+    const regularWeeks = sides.flatMap((s) => s.side.schedule.filter(isRegular).map((g) => g.week));
+    const firstWeek = regularWeeks.length ? Math.min(...regularWeeks) : 1;
+    const lastWeek = regularWeeks.length ? Math.max(...regularWeeks) : 0;
+    const weekCount = Math.max(0, lastWeek - firstWeek + 1);
+    const postseasonOf = (side: CompareSide) =>
+      side.schedule
+        .filter((g) => !isRegular(g))
+        .sort((x, y) => (x.startDate ?? '').localeCompare(y.startDate ?? ''));
+    const postCount = Math.max(0, ...sides.map((s) => postseasonOf(s.side).length));
+    const slotCount = weekCount + postCount;
+    const gameLabels = [
+      ...Array.from({ length: weekCount }, (_, i) => `Week ${firstWeek + i}`),
+      ...Array.from({ length: postCount }, (_, i) => (postCount === 1 ? 'Postseason' : `Post ${i + 1}`)),
+    ];
+    // gameId -> slot, per side: a game two sides played against each other
+    // shares one id, and in different seasons the same id can't recur anyway.
+    const slotMaps = new Map(
+      sides.map((s) => {
+        const slots = new Map<number, number>();
+        s.side.schedule.filter(isRegular).forEach((g) => slots.set(g.id, g.week - firstWeek));
+        postseasonOf(s.side).forEach((g, i) => slots.set(g.id, weekCount + i));
+        return [s.key, slots] as const;
+      }),
+    );
 
     // One game per side: a single point per series reads better as grouped
     // columns than as one-dot lines. Every side must have exactly one game so
@@ -186,7 +212,7 @@ export const useCompareChartData = (views: CompareSideView[]) =>
     ): (number | null)[] => {
       const arr: (number | null)[] = new Array(slotCount).fill(null);
       points.forEach(({ gameId, value }) => {
-        const slot = s.slotById.get(gameId);
+        const slot = slotMaps.get(s.key)?.get(gameId);
         if (slot != null && slot < slotCount) arr[slot] = value;
       });
       return arr;
@@ -321,4 +347,4 @@ export const useCompareChartData = (views: CompareSideView[]) =>
       allPassers,
       allReceivers,
     };
-  }, [views]);
+  }, [views, fadeShared]);

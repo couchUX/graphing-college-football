@@ -546,10 +546,8 @@ const SeasonSelector: React.FC<SeasonSelectorProps> = ({
 										<CustomColorField
 											value={selectedTeamColor}
 											seed={resolveColorOption(selectedTeamColor)?.primary ?? getTeamColors(selectedTeam.school).success}
-											onCommit={(id) => {
-												setSelectedTeamColor(id);
-												setShowTeamColorPicker(false);
-											}}
+											onCommit={(id) => setSelectedTeamColor(id)}
+											onDone={() => setShowTeamColorPicker(false)}
 										/>
 									</div>
 								)}

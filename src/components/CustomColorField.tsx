@@ -5,8 +5,10 @@ import { customColorHex, isCustomColorId, parseColorInput } from '../utils/custo
 interface CustomColorFieldProps {
   /** The side's current color id: a palette id, 'default', or a custom hex id. */
   value: string;
-  /** Called with a custom color id once the reader settles on a color. */
+  /** Applies a custom color id. Called as the reader picks, so the swatch and charts follow. */
   onCommit: (colorId: string) => void;
+  /** The reader is finished here (picker closed on a color, or Enter): the palette can close. */
+  onDone?: () => void;
   /** Where the color well opens when no custom color is set yet: the color on screen. */
   seed?: string;
 }
@@ -21,40 +23,75 @@ const toHex6 = (color: string | undefined): string => {
  * The last row of every team color palette: any color at all, picked from the
  * system's color picker (palette and eyedropper) or typed as hex or rgb().
  *
- * Commits only once a choice is made — the picker closing, Enter, or leaving
- * the text box — not on every drag through the picker, which would redraw
- * every chart on the page at each step.
+ * A pick applies while the picker is still open: dragging settles into a
+ * commit after a short pause (not at every step, which would redraw every
+ * chart on the page each time), and anything still pending is applied the
+ * moment the picker closes or the palette around it goes away. Clicking out
+ * of the picker never loses the color.
  */
-const CustomColorField: React.FC<CustomColorFieldProps> = ({ value, onCommit, seed }) => {
+const CustomColorField: React.FC<CustomColorFieldProps> = ({ value, onCommit, onDone, seed }) => {
   const isCustom = isCustomColorId(value);
   const current = isCustom ? customColorHex(value) : toHex6(seed);
   const [draft, setDraft] = useState(current);
   const [text, setText] = useState(isCustom ? current : '');
   const [invalid, setInvalid] = useState(false);
   const wellRef = useRef<HTMLInputElement>(null);
+  // A color picked in the well but not yet applied, and its pending timer.
+  const pendingRef = useRef<string | null>(null);
+  const timerRef = useRef<number | null>(null);
   const textId = useId();
 
+  // Follow the color from outside (another pick, a restored link), but not
+  // mid-drag: resetting the well while the picker is open would yank it back
+  // to the last applied color under the reader's cursor.
   useEffect(() => {
+    if (pendingRef.current !== null) return;
     setDraft(current);
     setText(isCustom ? current : '');
     setInvalid(false);
   }, [current, isCustom]);
 
-  // React's onChange is the native `input` event (every drag step); the
-  // native `change` fires once, when the picker closes on a color.
   const onCommitRef = useRef(onCommit);
+  const onDoneRef = useRef(onDone);
   useEffect(() => {
     onCommitRef.current = onCommit;
+    onDoneRef.current = onDone;
   });
+
+  const valueRef = useRef(value);
+  valueRef.current = value;
+  const flush = () => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    const id = pendingRef.current;
+    pendingRef.current = null;
+    if (id && id !== valueRef.current) onCommitRef.current(id);
+  };
+
+  // React's onChange is the native `input` event: every step of a drag. The
+  // native `change` fires once, when the picker closes on a color.
+  const onWellInput = (hex: string) => {
+    setDraft(hex);
+    pendingRef.current = parseColorInput(hex);
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(flush, 200);
+  };
   useEffect(() => {
     const well = wellRef.current;
     if (!well) return;
-    const commit = () => {
-      const id = parseColorInput(well.value);
-      if (id) onCommitRef.current(id);
+    const onClose = () => {
+      pendingRef.current = parseColorInput(well.value);
+      flush();
+      onDoneRef.current?.();
     };
-    well.addEventListener('change', commit);
-    return () => well.removeEventListener('change', commit);
+    well.addEventListener('change', onClose);
+    return () => {
+      well.removeEventListener('change', onClose);
+      // The palette closed (a click elsewhere) with a pick still pending.
+      flush();
+    };
   }, []);
 
   const commitText = () => {
@@ -93,7 +130,7 @@ const CustomColorField: React.FC<CustomColorFieldProps> = ({ value, onCommit, se
             ref={wellRef}
             type="color"
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={(e) => onWellInput(e.target.value)}
             className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
             aria-label="Pick any color"
           />
@@ -116,6 +153,7 @@ const CustomColorField: React.FC<CustomColorFieldProps> = ({ value, onCommit, se
             if (e.key === 'Enter') {
               e.preventDefault();
               commitText();
+              if (parseColorInput(text)) onDone?.();
             }
           }}
           placeholder="#1a6b3c"
