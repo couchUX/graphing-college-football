@@ -4,6 +4,8 @@ import { Listbox, Combobox } from '@headlessui/react';
 import { fetchTeams, fetchGamesForTeam, hasKickedOff, Team, TeamGame } from '../services/api';
 import { getTeamColors } from '../utils/teamColors';
 import { colorPalette } from '../utils/colorPalette';
+import { resolveColorOption } from '../utils/customColor';
+import CustomColorField from './CustomColorField';
 import { getPostseasonLabel } from '../utils/postseasonLabel';
 import { GARBAGE_TIME_PARAM } from '../utils/garbageTime';
 import { CURRENT_SEASON, SEASON_YEARS } from '../constants/seasons';
@@ -433,7 +435,7 @@ const GameSelector: React.FC<GameSelectorProps> = ({
                             const teamColors = getTeamColors(selectedTeam.school);
                             return teamColors.success.replace(/rgba\(([^)]+)\)/, 'rgb($1)').replace(', 0.8', '');
                           }
-                          const customColor = colorPalette.find(c => c.id === selectedTeamColor);
+                          const customColor = resolveColorOption(selectedTeamColor);
                           return customColor ? customColor.primary : '#6B7280';
                         })()
                       }}
@@ -533,6 +535,12 @@ const GameSelector: React.FC<GameSelectorProps> = ({
                         />
                       ))}
                     </div>
+                    <CustomColorField
+                      value={selectedTeamColor}
+                      seed={resolveColorOption(selectedTeamColor)?.primary ?? getTeamColors(selectedTeam.school).success}
+                      onCommit={(id) => setSelectedTeamColor(id)}
+                      onDone={() => setShowTeamColorPicker(false)}
+                    />
                   </div>
                 )}
               </div>
@@ -571,7 +579,7 @@ const GameSelector: React.FC<GameSelectorProps> = ({
                           const teamColors = getTeamColors(opponentTeam);
                           return teamColors.success.replace(/rgba\(([^)]+)\)/, 'rgb($1)').replace(', 0.8', '');
                         }
-                        const customColor = colorPalette.find(c => c.id === selectedOpponentColor);
+                        const customColor = resolveColorOption(selectedOpponentColor);
                         return customColor ? customColor.primary : '#6B7280';
                       })()
                     }}
@@ -669,6 +677,12 @@ const GameSelector: React.FC<GameSelectorProps> = ({
                     />
                   ))}
                 </div>
+                <CustomColorField
+                  value={selectedOpponentColor}
+                  seed={resolveColorOption(selectedOpponentColor)?.primary ?? getTeamColors(opponentTeam).success}
+                  onCommit={(id) => setSelectedOpponentColor(id)}
+                  onDone={() => setShowOpponentColorPicker(false)}
+                />
               </div>
             )}
           </div>

@@ -122,7 +122,7 @@ export const generateTrendsEmbedCode = (
         ...baseDefinitions,
         '<strong>Per-Game Trends:</strong> Each point represents a single game',
         mode === 'compare'
-          ? '<strong>X-Axis:</strong> Game number on each team\'s schedule (the teams don\'t share opponents)'
+          ? '<strong>X-Axis:</strong> Week of the season, so byes leave gaps; postseason games follow the regular season'
           : '<strong>X-Axis:</strong> Opponent names (@ = away game, * = postseason)'
       ];
     }

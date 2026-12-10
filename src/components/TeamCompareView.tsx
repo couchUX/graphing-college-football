@@ -1,23 +1,39 @@
 import type React from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Bar } from 'react-chartjs-2';
-import { AlertCircle, GitCompareArrows, Play } from 'lucide-react';
+import { AlertCircle, ChevronDown, GitCompareArrows, Play, Plus, X } from 'lucide-react';
 import type { PlayData } from '../types';
 import { fetchGamesForTeam, type Team, type TeamGame } from '../services/api';
-import type { Game as BoxScoreGame } from '../services/boxScoreApi';
 import { fetchSeasonPlayByPlayData, fetchSeasonBoxScores } from '../services/seasonApi';
+import type { Game as BoxScoreGame } from '../services/boxScoreApi';
 import { processPlayData } from '../utils/metrics';
 import { calculateAveragedBoxScore, type BoxScoreMode } from '../utils/seasonBoxScoreMetrics';
 import { createPlayerData } from '../utils/chartHelpers';
 import { createPlayerOptions } from '../utils/chartOptions';
 import { initializeChartDefaults } from '../utils/chartConfig';
+import { getDisplayTeamColors } from '../utils/displayTeamColors';
 import { useTeams } from '../hooks/useTeams';
 import { CURRENT_SEASON, SEASON_YEARS } from '../constants/seasons';
-import { useCompareChartData, type CompareSide } from '../hooks/useCompareChartData';
+import { useCompareChartData, type CompareSide, type CompareSideView } from '../hooks/useCompareChartData';
 import { readParams, writeParams } from '../utils/urlState';
 import { encodeGameSelection, decodeGameSelection } from '../utils/trendsUrl';
 import { generateTrendsEmbedCode } from '../utils/trendsEmbedGenerator';
 import { pinLoadedParams, snapshotParams } from '../utils/shareLink';
+import {
+  LINE_STYLES,
+  SIDE_KEYS,
+  barTints,
+  compareTitle,
+  distinctLineStyle,
+  isLineStyle,
+  lineStyleProps,
+  sideColorKey,
+  sideLabels,
+  tintColor,
+  type LineStyle,
+  type SideKey,
+} from '../utils/compareSides';
+import { isCustomColorId } from '../utils/customColor';
 import TeamPicker from './TeamPicker';
 import GameMultiSelect from './GameMultiSelect';
 import CompareBoxScore from './CompareBoxScore';
@@ -36,9 +52,16 @@ import {
 
 initializeChartDefaults();
 
+const SIDE_NAMES: Record<SideKey, string> = { a: 'Team A', b: 'Team B', c: 'Team C' };
+const SIDE_PLACEHOLDERS: Record<SideKey, string> = {
+  a: 'e.g., Alabama',
+  b: 'e.g., Georgia',
+  c: 'e.g., Ohio State',
+};
+
 /** One side of the comparison as it counts: garbage time out, when it's excluded. */
-const countedSide = (side: CompareSide | null, excludeGarbageTime: boolean): CompareSide | null =>
-  side && excludeGarbageTime
+const countedSide = (side: CompareSide, excludeGarbageTime: boolean): CompareSide =>
+  excludeGarbageTime
     ? {
         ...side,
         allPlays: countedPlays(side.allPlays, true),
@@ -51,7 +74,7 @@ const sortGames = (a: TeamGame, b: TeamGame) => {
   return a.week - b.week;
 };
 
-// Load and process one team's selected games (plays + per-game plays).
+// Load and process one team-season's selected games (plays + per-game plays).
 // fullSchedule is the team's complete completed schedule so the per-game charts
 // can place each game at its real slot even when a subset is selected.
 const loadTeamSeason = async (
@@ -73,19 +96,79 @@ const loadTeamSeason = async (
 
   return {
     team,
+    year,
     games: result.games,
     allPlays,
     perGamePlays,
-    allGameIds: fullSchedule.map((g) => g.id),
+    schedule: fullSchedule,
   };
 };
 
-type PlayerFilter = 'both' | 'a' | 'b';
+/**
+ * One side's schedule: the team-season's completed games and which of them are
+ * picked. A selection read from a link waits in `pending` until the schedule
+ * it indexes into has loaded. `onCleared` fires when the side loses its team.
+ */
+const useSideSchedule = (team: Team | null, year: number, onCleared: () => void) => {
+  const [games, setGames] = useState<TeamGame[]>([]);
+  const [selected, setSelected] = useState<number[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [pending, setPending] = useState<string | null>(null);
+  const hadTeamRef = useRef(false);
+  const onClearedRef = useRef(onCleared);
+  useEffect(() => {
+    onClearedRef.current = onCleared;
+  });
+
+  useEffect(() => {
+    let active = true;
+    if (!team) {
+      setGames([]);
+      setSelected([]);
+      // Clearing a team mid-restore must drop any pending URL selection (and,
+      // through onCleared, cancel auto-compare) so stale indices aren't
+      // applied to the next pick.
+      setPending(null);
+      if (hadTeamRef.current) onClearedRef.current();
+      hadTeamRef.current = false;
+      return;
+    }
+    hadTeamRef.current = true;
+    setLoading(true);
+    fetchGamesForTeam({ year, team: team.school })
+      .then((all) => {
+        if (!active) return;
+        const completed = all.filter((g) => g.completed).sort(sortGames);
+        setGames(completed);
+        setSelected(pending !== null ? decodeGameSelection(pending, completed) : completed.map((g) => g.id));
+        setPending(null);
+      })
+      .catch(() => {
+        if (active) {
+          setGames([]);
+          setSelected([]);
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+    // `pending` is read once, as the schedule lands; it's set in the same batch
+    // as the team it belongs to.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [team, year]);
+
+  return { games, selected, setSelected, loading, pending, setPending };
+};
+
+type PlayerFilter = 'all' | SideKey;
 type PlayerCount = number | 'all';
 
 // The player charts' settings live in the URL so a shared chart opens the way
 // it was shared: `compareRushers=a-3` is team A's top three rushers. Left out
-// at the default, both teams and every player.
+// at the default, every team and every player.
 const PLAYER_VIEW_PARAMS = {
   rushers: 'compareRushers',
   passers: 'comparePassers',
@@ -95,19 +178,38 @@ const PLAYER_VIEW_PARAMS = {
 const readPlayerView = (key: string): { filter: PlayerFilter; count: PlayerCount } => {
   const [filter, count] = (readParams().get(key) ?? '').split('-');
   return {
-    filter: filter === 'a' || filter === 'b' ? filter : 'both',
+    // Links from the two-team days say `both`, which is every team.
+    filter: (SIDE_KEYS as readonly string[]).includes(filter) ? (filter as SideKey) : 'all',
     count: /^[1-5]$/.test(count ?? '') ? Number(count) : 'all',
   };
 };
 
 const encodePlayerView = (filter: PlayerFilter, count: PlayerCount): string | null =>
-  filter === 'both' && count === 'all' ? null : `${filter}-${count}`;
+  filter === 'all' && count === 'all' ? null : `${filter}-${count}`;
+
+interface LoadedSide {
+  key: SideKey;
+  side: CompareSide;
+  /** The full schedule the selection was made from, to encode it for links. */
+  schedule: TeamGame[];
+}
 
 interface CompareResult {
-  a: CompareSide;
-  b: CompareSide;
-  year: number;
+  sides: LoadedSide[];
 }
+
+interface SideDraw {
+  colorId: string;
+  lineStyle: LineStyle;
+}
+
+const DEFAULT_DRAW: SideDraw = { colorId: 'default', lineStyle: 'solid' };
+
+/** The params a comparison's fetch loads, pinned for its charts' share links. */
+const LOADED_KEYS = ['compareYear', ...SIDE_KEYS.flatMap((k) => [`${k}Team`, `${k}Year`, `${k}Games`])];
+
+const bySide = <T,>(make: (key: SideKey) => T): Record<SideKey, T> =>
+  ({ a: make('a'), b: make('b'), c: make('c') });
 
 // Small styled <select> used by the player-chart filters. Defined at module
 // scope so its identity is stable across renders (otherwise the dropdown would
@@ -124,7 +226,6 @@ const FilterSelect: React.FC<{
     value={value}
     onChange={(e) => onChange(e.target.value)}
     className={FILTER_SELECT_CLASS}
-   
   >
     {children}
   </select>
@@ -133,13 +234,15 @@ const FilterSelect: React.FC<{
 const PlayerTeamFilter: React.FC<{
   value: PlayerFilter;
   onChange: (v: PlayerFilter) => void;
-  teamAName: string;
-  teamBName: string;
-}> = ({ value, onChange, teamAName, teamBName }) => (
+  sides: { key: SideKey; label: string }[];
+}> = ({ value, onChange, sides }) => (
   <FilterSelect value={value} onChange={(v) => onChange(v as PlayerFilter)}>
-    <option value="both">Both teams</option>
-    <option value="a">{teamAName}</option>
-    <option value="b">{teamBName}</option>
+    <option value="all">{sides.length > 2 ? 'All teams' : 'Both teams'}</option>
+    {sides.map((s) => (
+      <option key={s.key} value={s.key}>
+        {s.label}
+      </option>
+    ))}
   </FilterSelect>
 );
 
@@ -156,6 +259,131 @@ const PlayerCountFilter: React.FC<{
     ))}
   </FilterSelect>
 );
+
+/** A short sample of a side's line, in its color and dash. */
+const LineSample: React.FC<{ style: LineStyle; color: string; width?: number }> = ({ style, color, width = 24 }) => {
+  const { borderDash, borderCapStyle } = lineStyleProps(style);
+  return (
+    <svg width={width} height="6" viewBox={`0 0 ${width} 6`} aria-hidden="true" className="block">
+      <line
+        x1="1.5"
+        y1="3"
+        x2={width - 1.5}
+        y2="3"
+        stroke={color}
+        strokeWidth="2.5"
+        strokeDasharray={borderDash.length ? borderDash.join(' ') : undefined}
+        strokeLinecap={borderCapStyle}
+      />
+    </svg>
+  );
+};
+
+/**
+ * A side's line style, picked by its look alone: the button is the line as
+ * it'll be drawn, and the menu is the three lines to choose from. Sits right
+ * beside the team field so it reads with the color swatch.
+ */
+const LineStylePicker: React.FC<{
+  value: LineStyle;
+  onChange: (v: LineStyle) => void;
+  color: string;
+  sideName: string;
+}> = ({ value, onChange, color, sideName }) => {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const current = LINE_STYLES.find((s) => s.value === value)?.label ?? 'Solid';
+
+  useEffect(() => {
+    if (!open) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  return (
+    <div ref={ref} className="relative flex-shrink-0">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label={`${sideName} line style: ${current}`}
+        title={`Line style: ${current}`}
+        className="flex h-[46px] items-center gap-1.5 rounded-lg border border-neutral-300 bg-white pl-3 pr-2 shadow-sm transition-colors hover:border-neutral-400 focus:border-accent focus:outline-none"
+      >
+        <LineSample style={value} color={color} />
+        <ChevronDown className="h-4 w-4 text-neutral-400" aria-hidden="true" />
+      </button>
+      {open && (
+        <ul
+          role="listbox"
+          aria-label={`${sideName} line style`}
+          className="absolute right-0 z-20 mt-1 rounded-md border border-neutral-300 bg-white py-1 shadow-lg"
+        >
+          {LINE_STYLES.map((s) => (
+            <li key={s.value} role="option" aria-selected={s.value === value}>
+              <button
+                type="button"
+                onClick={() => {
+                  onChange(s.value);
+                  setOpen(false);
+                }}
+                aria-label={s.label}
+                title={s.label}
+                className={`flex w-full items-center px-3 py-2.5 transition-colors hover:bg-neutral-50 ${
+                  s.value === value ? 'bg-neutral-100' : ''
+                }`}
+              >
+                <LineSample style={s.value} color={color} width={40} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+};
+
+const YearSelect: React.FC<{ value: number; onChange: (y: number) => void; label: string }> = ({
+  value,
+  onChange,
+  label,
+}) => (
+  <div className="w-auto flex-shrink-0">
+    <label className="block text-sm font-medium text-neutral-700 mb-2">
+      Year
+      <span className="sr-only"> for {label}</span>
+    </label>
+    <select
+      value={value}
+      onChange={(e) => onChange(Number(e.target.value))}
+      className="select-field w-auto"
+    >
+      {SEASON_YEARS.map((y) => (
+        <option key={y} value={y}>
+          {y}
+        </option>
+      ))}
+    </select>
+  </div>
+);
+
+/** "2024 season", "2023 and 2024 seasons", "2022, 2023 and 2024 seasons". */
+const seasonsLine = (years: number[]): string => {
+  const unique = Array.from(new Set(years)).sort((x, y) => x - y);
+  if (unique.length === 1) return `${unique[0]} season`;
+  return `${unique.slice(0, -1).join(', ')} and ${unique[unique.length - 1]} seasons`;
+};
 
 interface TeamCompareViewProps {
   /**
@@ -175,25 +403,20 @@ const TeamCompareView: React.FC<TeamCompareViewProps> = ({
   excludeGarbageTime,
   onExcludeGarbageTimeChange,
 }) => {
-  const { teams, loading: loadingTeams, error: teamsError } = useTeams();
-  const [teamA, setTeamA] = useState<Team | null>(null);
-  const [teamB, setTeamB] = useState<Team | null>(null);
-  const [colorA, setColorA] = useState<string>('default');
-  const [colorB, setColorB] = useState<string>('default');
-  const [year, setYear] = useState<number>(CURRENT_SEASON);
+  const { teams: teamList, loading: loadingTeams, error: teamsError } = useTeams();
 
-  const [gamesA, setGamesA] = useState<TeamGame[]>([]);
-  const [gamesB, setGamesB] = useState<TeamGame[]>([]);
-  const [selectedA, setSelectedA] = useState<number[]>([]);
-  const [selectedB, setSelectedB] = useState<number[]>([]);
-  const [loadingGamesA, setLoadingGamesA] = useState(false);
-  const [loadingGamesB, setLoadingGamesB] = useState(false);
+  // Who and when (what a comparison loads) are kept apart from how each side is
+  // drawn (applies the moment it changes), so recoloring a side never makes the
+  // charts recount anything.
+  const [teams, setTeams] = useState<Record<SideKey, Team | null>>(() => bySide(() => null));
+  const [years, setYears] = useState<Record<SideKey, number>>(() => bySide(() => CURRENT_SEASON));
+  const [draw, setDraw] = useState<Record<SideKey, SideDraw>>(() => bySide(() => DEFAULT_DRAW));
+  const [showThird, setShowThird] = useState(false);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<CompareResult | null>(null);
-  const [boxScoresA, setBoxScoresA] = useState<BoxScoreGame[]>([]);
-  const [boxScoresB, setBoxScoresB] = useState<BoxScoreGame[]>([]);
+  const [boxScores, setBoxScores] = useState<Partial<Record<SideKey, BoxScoreGame[]>>>({});
   // In the URL so a shared box score opens on the mode it was shared in.
   const [boxScoreMode, setBoxScoreMode] = useState<BoxScoreMode>(() =>
     readParams().get('compareBoxMode') === 'totals' ? 'totals' : 'averages',
@@ -201,6 +424,13 @@ const TeamCompareView: React.FC<TeamCompareViewProps> = ({
   const handleBoxScoreModeChange = (mode: BoxScoreMode) => {
     setBoxScoreMode(mode);
     writeParams({ compareBoxMode: mode === 'totals' ? mode : null });
+  };
+  // Fade older seasons that share a color (bars only; lines have their dash).
+  // On by default, so the link carries it only when it's off.
+  const [fadeShared, setFadeShared] = useState<boolean>(() => readParams().get('compareFade') !== 'off');
+  const handleFadeSharedChange = (fade: boolean) => {
+    setFadeShared(fade);
+    writeParams({ compareFade: fade ? null : 'off' });
   };
 
   const [initialPlayerViews] = useState(() => ({
@@ -223,138 +453,144 @@ const TeamCompareView: React.FC<TeamCompareViewProps> = ({
     });
   }, [rushersFilter, rushersCount, passersFilter, passersCount, receiversFilter, receiversCount]);
 
-  // URL restore/persist plumbing. pendingGames* hold a game selection read from
-  // the URL until that team's schedule loads and the indices can be resolved.
-  const [pendingGamesA, setPendingGamesA] = useState<string | null>(null);
-  const [pendingGamesB, setPendingGamesB] = useState<string | null>(null);
+  // URL restore/persist plumbing.
   const restoredRef = useRef(false);
   const autoCompareRef = useRef(false);
   const urlReadyRef = useRef(false);
+  // A side cleared while a linked comparison is still restoring calls the
+  // auto-run off, and the URL is the reader's from then on.
+  const cancelAutoCompare = () => {
+    if (!autoCompareRef.current) return;
+    autoCompareRef.current = false;
+    urlReadyRef.current = true;
+  };
 
-  // Load each team's completed games when the team or year changes.
-  useEffect(() => {
-    let active = true;
-    if (!teamA) {
-      setGamesA([]);
-      setSelectedA([]);
-      // Clearing a team mid-restore must drop any pending URL selection and
-      // cancel auto-compare so stale indices aren't applied to the next pick.
-      setPendingGamesA(null);
-      autoCompareRef.current = false;
-      return;
-    }
-    setLoadingGamesA(true);
-    fetchGamesForTeam({ year, team: teamA.school })
-      .then((games) => {
-        if (!active) return;
-        const completed = games.filter((g) => g.completed).sort(sortGames);
-        setGamesA(completed);
-        setSelectedA(
-          pendingGamesA !== null
-            ? decodeGameSelection(pendingGamesA, completed)
-            : completed.map((g) => g.id),
-        );
-        setPendingGamesA(null);
-      })
-      .catch(() => {
-        if (active) {
-          setGamesA([]);
-          setSelectedA([]);
-        }
-      })
-      .finally(() => {
-        if (active) setLoadingGamesA(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [teamA, year]);
+  // Hooks can't be called in a loop, so one per slot; C idles with no team.
+  const schedules = {
+    a: useSideSchedule(teams.a, years.a, cancelAutoCompare),
+    b: useSideSchedule(teams.b, years.b, cancelAutoCompare),
+    c: useSideSchedule(teams.c, years.c, cancelAutoCompare),
+  };
 
-  useEffect(() => {
-    let active = true;
-    if (!teamB) {
-      setGamesB([]);
-      setSelectedB([]);
-      setPendingGamesB(null);
-      autoCompareRef.current = false;
-      return;
-    }
-    setLoadingGamesB(true);
-    fetchGamesForTeam({ year, team: teamB.school })
-      .then((games) => {
-        if (!active) return;
-        const completed = games.filter((g) => g.completed).sort(sortGames);
-        setGamesB(completed);
-        setSelectedB(
-          pendingGamesB !== null
-            ? decodeGameSelection(pendingGamesB, completed)
-            : completed.map((g) => g.id),
-        );
-        setPendingGamesB(null);
-      })
-      .catch(() => {
-        if (active) {
-          setGamesB([]);
-          setSelectedB([]);
-        }
-      })
-      .finally(() => {
-        if (active) setLoadingGamesB(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [teamB, year]);
+  /** The slots on screen: A and B always, C once it's been added. */
+  const shownKeys: SideKey[] = showThird ? ['a', 'b', 'c'] : ['a', 'b'];
+  /** The slots a comparison would load: every shown slot with a team in it. */
+  const activeKeys = shownKeys.filter((k) => teams[k]);
 
-  // Restore teams / colors / year / game selections from the URL once the team
-  // list is available; auto-run the comparison when both teams are present.
+  /**
+   * Give side `key` a line style no other side drawn in the same color is
+   * already using, so a second Alabama turns up dashed instead of on top of
+   * the first.
+   */
+  const settleLineStyle = (key: SideKey, team: Team | null, colorId: string) => {
+    if (!team) return;
+    setDraw((prev) => {
+      const others = shownKeys
+        .filter((k) => k !== key && teams[k])
+        .map((k) => ({ colorKey: sideColorKey(teams[k]!.school, prev[k].colorId), style: prev[k].lineStyle }));
+      const style = distinctLineStyle(prev[key].lineStyle, sideColorKey(team.school, colorId), others);
+      return style === prev[key].lineStyle ? prev : { ...prev, [key]: { ...prev[key], lineStyle: style } };
+    });
+  };
+
+  const setTeam = (key: SideKey, team: Team | null) => {
+    setTeams((prev) => ({ ...prev, [key]: team }));
+    settleLineStyle(key, team, draw[key].colorId);
+  };
+  const setYear = (key: SideKey, year: number) => setYears((prev) => ({ ...prev, [key]: year }));
+  const setColor = (key: SideKey, colorId: string) => {
+    setDraw((prev) => ({ ...prev, [key]: { ...prev[key], colorId } }));
+    settleLineStyle(key, teams[key], colorId);
+  };
+  const setLineStyle = (key: SideKey, lineStyle: LineStyle) =>
+    setDraw((prev) => ({ ...prev, [key]: { ...prev[key], lineStyle } }));
+
+  const addThird = () => {
+    // A new side starts on Team A's season: comparing across years is a
+    // choice, not something to stumble into.
+    setYears((prev) => ({ ...prev, c: prev.a }));
+    setShowThird(true);
+  };
+  const removeThird = () => {
+    setShowThird(false);
+    setTeams((prev) => ({ ...prev, c: null }));
+    setDraw((prev) => ({ ...prev, c: DEFAULT_DRAW }));
+  };
+
+  // Restore teams / seasons / colors / line styles / game selections from the
+  // URL once the team list is available; auto-run the comparison when at
+  // least two teams are present.
   useEffect(() => {
-    if (restoredRef.current || teams.length === 0) return;
+    if (restoredRef.current || teamList.length === 0) return;
     restoredRef.current = true;
     const p = readParams();
     const find = (school: string | null) =>
-      school ? teams.find((t) => t.school.toLowerCase() === school.toLowerCase()) ?? null : null;
-    const a = find(p.get('aTeam'));
-    const b = find(p.get('bTeam'));
-    const y = Number(p.get('compareYear'));
-    if (Number.isInteger(y) && y > 0) setYear(y);
-    const ac = p.get('aColor');
-    if (ac) setColorA(ac);
-    const bc = p.get('bColor');
-    if (bc) setColorB(bc);
-    if (a) {
-      setPendingGamesA(p.get('aGames'));
-      setTeamA(a);
-    }
-    if (b) {
-      setPendingGamesB(p.get('bGames'));
-      setTeamB(b);
-    }
-    if (a && b) {
+      school ? teamList.find((t) => t.school.toLowerCase() === school.toLowerCase()) ?? null : null;
+    const validYear = (raw: string | null) => {
+      const y = Number(raw);
+      return raw && Number.isInteger(y) && y > 0 ? y : null;
+    };
+    // Two-team links carried one shared `compareYear`; it still seeds any
+    // side without a season of its own.
+    const sharedYear = validYear(p.get('compareYear')) ?? CURRENT_SEASON;
+    const restored = bySide((k) => find(p.get(`${k}Team`)));
+
+    setYears(bySide((k) => validYear(p.get(`${k}Year`)) ?? sharedYear));
+    // A side whose link names no line style gets the same treatment as one
+    // picked by hand: if an earlier side already draws its color solid, it
+    // takes the next free style instead of landing on top of it.
+    const restoredDraw = bySide<SideDraw>(() => DEFAULT_DRAW);
+    SIDE_KEYS.forEach((k, i) => {
+      const style = p.get(`${k}Style`);
+      const colorId = p.get(`${k}Color`) || 'default';
+      const team = restored[k];
+      const lineStyle = isLineStyle(style)
+        ? style
+        : team
+          ? distinctLineStyle(
+              'solid',
+              sideColorKey(team.school, colorId),
+              SIDE_KEYS.slice(0, i)
+                .filter((o) => restored[o])
+                .map((o) => ({
+                  colorKey: sideColorKey(restored[o]!.school, restoredDraw[o].colorId),
+                  style: restoredDraw[o].lineStyle,
+                })),
+            )
+          : 'solid';
+      restoredDraw[k] = { colorId, lineStyle };
+    });
+    setDraw(restoredDraw);
+    SIDE_KEYS.forEach((k) => {
+      if (restored[k]) schedules[k].setPending(p.get(`${k}Games`));
+    });
+    if (restored.c) setShowThird(true);
+
+    if (restored.a && restored.b) {
+      setTeams(restored);
       autoCompareRef.current = true;
     } else {
       // Nothing of this view's own in the link, so carry over the team being
-      // looked at on Season trends. Only when the link names neither side: an
-      // existing comparison, even half of one, wins. Pre-fill only — it never
+      // looked at on Season trends. Only when the link names no side: an
+      // existing comparison, even part of one, wins. Pre-fill only — it never
       // starts a comparison, since that would fire a season fetch nobody asked
       // for.
-      if (!a && !b && defaultTeam) {
-        const carried = find(defaultTeam);
-        if (carried) setTeamA(carried);
-      }
+      const named = SIDE_KEYS.some((k) => restored[k]);
+      setTeams(named ? restored : { ...restored, a: find(defaultTeam) });
       urlReadyRef.current = true;
     }
-     
-  }, [teams, defaultTeam]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [teamList, defaultTeam]);
+
+  const sameSeasonTwice = activeKeys.some((k, i) =>
+    activeKeys.slice(i + 1).some((o) => teams[o]!.school === teams[k]!.school && years[o] === years[k]),
+  );
 
   const canCompare =
-    !!teamA &&
-    !!teamB &&
-    teamA.school !== teamB.school &&
-    selectedA.length > 0 &&
-    selectedB.length > 0 &&
-    !loadingGamesA &&
-    !loadingGamesB &&
+    !!teams.a &&
+    !!teams.b &&
+    !sameSeasonTwice &&
+    activeKeys.every((k) => schedules[k].selected.length > 0 && !schedules[k].loading) &&
     !loading;
 
   // Bumped by every comparison and by unmount. A load outlives its view when
@@ -372,34 +608,39 @@ const TeamCompareView: React.FC<TeamCompareViewProps> = ({
   // A comparison opened from a link keeps the link's player filters; one the
   // reader starts afresh resets them.
   const handleCompare = async (restoringFromUrl = false) => {
-    if (!teamA || !teamB || teamA.school === teamB.school) return;
+    if (!teams.a || !teams.b || sameSeasonTwice) return;
+    const keys = activeKeys;
     const run = ++compareRunRef.current;
     setLoading(true);
     setError(null);
     // What this fetch loads, for the charts' share links (see pinLoadedParams).
-    const loadedView = snapshotParams(['aTeam', 'bTeam', 'compareYear', 'aGames', 'bGames']);
+    const loadedView = snapshotParams(LOADED_KEYS);
     try {
-      const selGamesA = gamesA.filter((g) => selectedA.includes(g.id));
-      const selGamesB = gamesB.filter((g) => selectedB.includes(g.id));
+      const loaded: LoadedSide[] = [];
       // Sequentially to keep request bursts close to a single-team season fetch.
-      const a = await loadTeamSeason(year, teamA.school, selGamesA, gamesA);
-      const b = await loadTeamSeason(year, teamB.school, selGamesB, gamesB);
-      // useCompareChartData returns null (blank UI) if either side has no plays,
+      for (const key of keys) {
+        const { games, selected } = schedules[key];
+        const picked = games.filter((g) => selected.includes(g.id));
+        const side = await loadTeamSeason(years[key], teams[key]!.school, picked, games);
+        loaded.push({ key, side, schedule: games });
+      }
+      // useCompareChartData returns null (blank UI) if any side has no plays,
       // so fail loudly with a clear message instead of rendering nothing.
-      if (!a.allPlays.length || !b.allPlays.length) {
+      if (loaded.some((l) => !l.side.allPlays.length)) {
         throw new Error('No play-by-play data found for the selected games.');
       }
-      const boxA = await fetchSeasonBoxScores(a.games, a.team, () => {});
-      const boxB = await fetchSeasonBoxScores(b.games, b.team, () => {});
+      const boxes: Partial<Record<SideKey, BoxScoreGame[]>> = {};
+      for (const l of loaded) {
+        boxes[l.key] = (await fetchSeasonBoxScores(l.side.games, l.side.team, () => {})).boxScores;
+      }
       if (run !== compareRunRef.current) return;
-      setResult({ a, b, year });
-      setBoxScoresA(boxA.boxScores);
-      setBoxScoresB(boxB.boxScores);
+      setResult({ sides: loaded });
+      setBoxScores(boxes);
       pinLoadedParams(loadedView);
       if (!restoringFromUrl) {
-        setRushersFilter('both');
-        setPassersFilter('both');
-        setReceiversFilter('both');
+        setRushersFilter('all');
+        setPassersFilter('all');
+        setReceiversFilter('all');
         setRushersCount('all');
         setPassersCount('all');
         setReceiversCount('all');
@@ -414,181 +655,289 @@ const TeamCompareView: React.FC<TeamCompareViewProps> = ({
     }
   };
 
-  const sideA = useMemo(() => countedSide(result?.a ?? null, excludeGarbageTime), [result, excludeGarbageTime]);
-  const sideB = useMemo(() => countedSide(result?.b ?? null, excludeGarbageTime), [result, excludeGarbageTime]);
-  const chartData = useCompareChartData(sideA, sideB, colorA, colorB);
+  const countedSides = useMemo(
+    () => result?.sides.map((l) => ({ key: l.key, side: countedSide(l.side, excludeGarbageTime) })) ?? [],
+    [result, excludeGarbageTime],
+  );
+  const views = useMemo<CompareSideView[]>(
+    () =>
+      countedSides.map(({ key, side }) => ({
+        key,
+        side,
+        colorId: draw[key].colorId,
+        lineStyle: draw[key].lineStyle,
+      })),
+    [countedSides, draw],
+  );
+  const chartData = useCompareChartData(views, fadeShared);
 
   // Each team's own offense: the only plays a comparison counts.
-  const garbagePlays = useMemo(() => {
-    if (!result) return 0;
-    const own = (side: CompareSide) => countGarbageTime(side.allPlays.filter((p) => p.offense === side.team));
-    return own(result.a) + own(result.b);
-  }, [result]);
+  const garbagePlays = useMemo(
+    () =>
+      result?.sides.reduce(
+        (sum, { side }) => sum + countGarbageTime(side.allPlays.filter((p) => p.offense === side.team)),
+        0,
+      ) ?? 0,
+    [result],
+  );
 
-  // Auto-run the comparison after a URL restore, once both teams' games have
-  // loaded and any pending game selection has been applied.
+  // Auto-run the comparison after a URL restore, once every named side's games
+  // have loaded and any pending game selection has been applied.
   useEffect(() => {
     if (!autoCompareRef.current) return;
-    if (!teamA || !teamB) return;
-    if (loadingGamesA || loadingGamesB) return;
-    if (pendingGamesA !== null || pendingGamesB !== null) return;
-    if (gamesA.length === 0 || gamesB.length === 0) return;
-    if (selectedA.length === 0 || selectedB.length === 0) return;
+    if (!teams.a || !teams.b) return;
+    const keys = activeKeys;
+    if (
+      keys.some(
+        (k) =>
+          schedules[k].loading ||
+          schedules[k].pending !== null ||
+          schedules[k].games.length === 0 ||
+          schedules[k].selected.length === 0,
+      )
+    ) {
+      return;
+    }
     autoCompareRef.current = false;
     urlReadyRef.current = true;
     void handleCompare(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [teamA, teamB, gamesA, gamesB, selectedA, selectedB, loadingGamesA, loadingGamesB, pendingGamesA, pendingGamesB]);
+  }, [
+    teams,
+    showThird,
+    schedules.a.games, schedules.a.selected, schedules.a.loading, schedules.a.pending,
+    schedules.b.games, schedules.b.selected, schedules.b.loading, schedules.b.pending,
+    schedules.c.games, schedules.c.selected, schedules.c.loading, schedules.c.pending,
+  ]);
 
   // Persist the comparison inputs to the URL (namespaced so they don't collide
   // with the single-team Season trends params).
   useEffect(() => {
     if (!urlReadyRef.current) return;
-    writeParams({
-      aTeam: teamA?.school ?? null,
-      bTeam: teamB?.school ?? null,
-      compareYear: String(year),
-      aColor: colorA === 'default' ? null : colorA,
-      bColor: colorB === 'default' ? null : colorB,
-      aGames: teamA ? encodeGameSelection(selectedA, gamesA) : null,
-      bGames: teamB ? encodeGameSelection(selectedB, gamesB) : null,
+    const updates: Record<string, string | null> = { compareYear: null };
+    SIDE_KEYS.forEach((k) => {
+      const shown = shownKeys.includes(k);
+      const team = shown ? teams[k] : null;
+      updates[`${k}Team`] = team?.school ?? null;
+      // A and B always keep a season, as compareYear always did; C only once
+      // it has a team.
+      updates[`${k}Year`] = shown && (k !== 'c' || team) ? String(years[k]) : null;
+      updates[`${k}Color`] = team && draw[k].colorId !== 'default' ? draw[k].colorId : null;
+      updates[`${k}Style`] = team && draw[k].lineStyle !== 'solid' ? draw[k].lineStyle : null;
+      updates[`${k}Games`] = team ? encodeGameSelection(schedules[k].selected, schedules[k].games) : null;
     });
-  }, [teamA, teamB, year, colorA, colorB, selectedA, selectedB, gamesA, gamesB]);
+    writeParams(updates);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    teams,
+    years,
+    draw,
+    showThird,
+    schedules.a.selected, schedules.a.games,
+    schedules.b.selected, schedules.b.games,
+    schedules.c.selected, schedules.c.games,
+  ]);
 
-  const averagedA = useMemo(
-    () => (result && boxScoresA.length ? calculateAveragedBoxScore(boxScoresA, result.a.team, boxScoreMode) : null),
-    [boxScoresA, result, boxScoreMode],
+  const loadedSides = useMemo(() => result?.sides.map((l) => l.side) ?? [], [result]);
+  const labels = useMemo(() => sideLabels(loadedSides), [loadedSides]);
+  const title = useMemo(() => compareTitle(loadedSides), [loadedSides]);
+  const tints = useMemo(
+    () =>
+      fadeShared
+        ? barTints(result?.sides.map((l) => ({ team: l.side.team, year: l.side.year, colorId: draw[l.key].colorId })) ?? [])
+        : (result?.sides.map(() => 0) ?? []),
+    [result, draw, fadeShared],
   );
-  const averagedB = useMemo(
-    () => (result && boxScoresB.length ? calculateAveragedBoxScore(boxScoresB, result.b.team, boxScoreMode) : null),
-    [boxScoresB, result, boxScoreMode],
+
+  const averaged = useMemo(
+    () =>
+      result?.sides.map((l) => {
+        const boxes = boxScores[l.key];
+        return boxes?.length ? calculateAveragedBoxScore(boxes, l.side.team, boxScoreMode) : null;
+      }) ?? [],
+    [boxScores, result, boxScoreMode],
   );
 
   const playerOptions = createPlayerOptions();
 
-  // Embed overrides shared by the grid + player charts: link back to this
-  // comparison (same params the page persists to its URL) with compare wording.
-  const compareEmbedOptions = useMemo(() => {
-    if (!result) return undefined;
+  // This comparison as a link: the same params the page persists to its URL.
+  const compareUrl = useMemo(() => {
+    if (!result) return null;
     const params = new URLSearchParams();
     params.set('view', 'compare');
-    params.set('aTeam', result.a.team);
-    params.set('bTeam', result.b.team);
-    params.set('compareYear', String(result.year));
-    if (colorA !== 'default') params.set('aColor', colorA);
-    if (colorB !== 'default') params.set('bColor', colorB);
-    const aGames = encodeGameSelection(result.a.games.map((g) => g.id), gamesA);
-    if (aGames) params.set('aGames', aGames);
-    const bGames = encodeGameSelection(result.b.games.map((g) => g.id), gamesB);
-    if (bGames) params.set('bGames', bGames);
+    result.sides.forEach(({ key, side, schedule }) => {
+      params.set(`${key}Team`, side.team);
+      params.set(`${key}Year`, String(side.year));
+      if (draw[key].colorId !== 'default') params.set(`${key}Color`, draw[key].colorId);
+      if (draw[key].lineStyle !== 'solid') params.set(`${key}Style`, draw[key].lineStyle);
+      const games = encodeGameSelection(side.games.map((g) => g.id), schedule);
+      if (games) params.set(`${key}Games`, games);
+    });
     const garbageTime = garbageTimeParamValue(excludeGarbageTime);
     if (garbageTime) params.set(GARBAGE_TIME_PARAM, garbageTime);
+    if (!fadeShared) params.set('compareFade', 'off');
+    return `https://graphingcollegefootball.com/trends?${params.toString()}`;
+  }, [result, draw, excludeGarbageTime, fadeShared]);
+
+  const embedSubtitle = title.year ? `${title.matchup} - ${title.year} Season` : title.matchup;
+
+  // Embed overrides shared by the grid + player charts: link back to this
+  // comparison with compare wording.
+  const compareEmbedOptions = useMemo(() => {
+    if (!result || !compareUrl) return undefined;
     const note = garbageTimeNote(excludeGarbageTime, garbagePlays);
     return {
-      url: `https://graphingcollegefootball.com/trends?${params.toString()}`,
-      subtitle: `${result.a.team} vs. ${result.b.team} - ${result.year} Season${note ? ` • ${note}` : ''}`,
+      url: compareUrl,
+      subtitle: `${embedSubtitle}${note ? ` • ${note}` : ''}`,
       mode: 'compare' as const,
       definitions: note ? [garbageTimeDefinition(false)] : undefined,
     };
-  }, [result, colorA, colorB, gamesA, gamesB, excludeGarbageTime, garbagePlays]);
+  }, [result, compareUrl, embedSubtitle, excludeGarbageTime, garbagePlays]);
+
+  const firstYear = result?.sides[0]?.side.year ?? CURRENT_SEASON;
+  const mostGames = Math.max(0, ...(result?.sides.map((l) => l.side.games.length) ?? []));
 
   /** A player chart's embed code, for its share menu. */
-  const playerEmbed = (chartId: string, title: string, data: unknown) =>
+  const playerEmbed = (chartId: string, chartTitle: string, data: unknown) =>
     result
       ? () =>
           generateTrendsEmbedCode(
             chartId,
-            title,
+            chartTitle,
             data,
             'bar',
-            `${result.a.team} vs. ${result.b.team}`,
-            result.year,
-            Math.max(result.a.games.length, result.b.games.length),
-            colorA,
-            compareEmbedOptions
+            title.matchup,
+            firstYear,
+            mostGames,
+            draw.a.colorId,
+            compareEmbedOptions,
           )
       : undefined;
 
-  // Take the top-N per included team, then concatenate (players come pre-sorted
-  // by total within each team). count 'all' shows every player for the team.
+  const loadedKeys = new Set(result?.sides.map((l) => l.key) ?? []);
+  /** A filter naming a side this comparison doesn't have shows every side. */
+  const effectiveFilter = (filter: PlayerFilter): PlayerFilter =>
+    filter !== 'all' && !loadedKeys.has(filter) ? 'all' : filter;
+
+  // Take the top-N per included side, then concatenate (players come
+  // pre-sorted by total within each side). count 'all' shows every player.
   const selectPlayers = (players: any[], filter: PlayerFilter, count: PlayerCount) => {
     if (!result) return players;
-    const teamsToShow =
-      filter === 'both'
-        ? [result.a.team, result.b.team]
-        : filter === 'a'
-          ? [result.a.team]
-          : [result.b.team];
-    return teamsToShow.flatMap((team) => {
-      const forTeam = players.filter((p) => p.team === team);
-      return count === 'all' ? forTeam : forTeam.slice(0, count);
+    const f = effectiveFilter(filter);
+    const keys = f === 'all' ? result.sides.map((l) => l.key) : [f];
+    return keys.flatMap((key) => {
+      const forSide = players.filter((p) => p.side === key);
+      return count === 'all' ? forSide : forSide.slice(0, count);
     });
   };
 
+  /** Player bars, with each player's season on his label when sides span years. */
+  const playerChart = (players: any[], filter: PlayerFilter, count: PlayerCount, type: 'rush' | 'pass' | 'receive') => {
+    const picked = selectPlayers(players, filter, count);
+    const data = createPlayerData(picked, type);
+    if (!picked.some((p) => p.seasonTag)) return data;
+    return { ...data, labels: data.labels.map((label: string, i: number) => `${label} ${picked[i].seasonTag}`) };
+  };
+
+  const playerSides = result?.sides.map((l, i) => ({ key: l.key, label: labels[i] })) ?? [];
+
+  const rushersData = chartData ? playerChart(chartData.allRushers, rushersFilter, rushersCount, 'rush') : null;
+  const passersData = chartData ? playerChart(chartData.allPassers, passersFilter, passersCount, 'pass') : null;
+  const receiversData = chartData ? playerChart(chartData.allReceivers, receiversFilter, receiversCount, 'receive') : null;
+
+  const boxScoreSides =
+    result && averaged.every(Boolean)
+      ? result.sides.map((l, i) => ({
+          label: labels[i],
+          color: tintColor(getDisplayTeamColors(l.side.team, draw[l.key].colorId).success, tints[i] ?? 0),
+          stats: averaged[i]!,
+        }))
+      : null;
+
+  // The fade as the panel stands (before Compare), so each team's swatch shows
+  // the bar color it will actually get.
+  const panelKeys = shownKeys.filter((k) => teams[k]);
+  const panelTints = fadeShared
+    ? barTints(panelKeys.map((k) => ({ team: teams[k]!.school, year: years[k], colorId: draw[k].colorId })))
+    : panelKeys.map(() => 0);
+  const fadedSwatch = (key: SideKey): { color: string; note: string } | undefined => {
+    const i = panelKeys.indexOf(key);
+    const tint = i >= 0 ? panelTints[i] : 0;
+    if (!tint) return undefined;
+    return {
+      color: tintColor(getDisplayTeamColors(teams[key]!.school, draw[key].colorId).success, tint),
+      note: 'Faded on bar charts: an older season sharing this color. Pick a custom color, or turn off fading, to draw it as picked.',
+    };
+  };
+  /** Whether any two teams on the panel would fade: same color, neither custom. */
+  const fadeableKeys = panelKeys.filter((k) => !isCustomColorId(draw[k].colorId));
+  const colorsShared =
+    new Set(fadeableKeys.map((k) => sideColorKey(teams[k]!.school, draw[k].colorId))).size < fadeableKeys.length;
+
+  /** A side's sample line color, for its line-style picker. */
+  const swatchColor = (key: SideKey) =>
+    teams[key] ? getDisplayTeamColors(teams[key]!.school, draw[key].colorId).success : '#A8A29E';
+
   return (
     <div>
-      {/* Inputs: a row per team, then year + compare */}
+      {/* Inputs: a row per team-season, then add-a-team + compare */}
       <div className="config-panel mb-7 sm:mb-8">
         <div className="flex flex-col gap-4">
-          {/* Team A */}
-          <div className="flex flex-col gap-4 sm:flex-row sm:items-end">
-            <TeamPicker
-              label="Team A"
-              value={teamA}
-              onChange={setTeamA}
-              teams={teams}
-              loading={loadingTeams}
-              colorId={colorA}
-              onColorChange={setColorA}
-            />
-            <GameMultiSelect
-              label="Team A games"
-              teamName={teamA?.school ?? ''}
-              games={gamesA}
-              selectedIds={selectedA}
-              onChange={setSelectedA}
-              loading={loadingGamesA}
-              disabled={!teamA}
-            />
-          </div>
-          {/* Team B */}
-          <div className="flex flex-col gap-4 sm:flex-row sm:items-end">
-            <TeamPicker
-              label="Team B"
-              value={teamB}
-              onChange={setTeamB}
-              teams={teams}
-              loading={loadingTeams}
-              placeholder="e.g., Georgia"
-              colorId={colorB}
-              onColorChange={setColorB}
-            />
-            <GameMultiSelect
-              label="Team B games"
-              teamName={teamB?.school ?? ''}
-              games={gamesB}
-              selectedIds={selectedB}
-              onChange={setSelectedB}
-              loading={loadingGamesB}
-              disabled={!teamB}
-            />
-          </div>
-          {/* Year + Compare */}
-          <div className="flex flex-col gap-4 sm:flex-row sm:items-end">
-            <div className="w-full sm:w-auto">
-              <label className="block text-sm font-medium text-neutral-700 mb-2">Year</label>
-              <select
-                value={year}
-                onChange={(e) => setYear(Number(e.target.value))}
-                className="select-field w-full sm:w-auto"
-              >
-                {SEASON_YEARS.map((y) => (
-                  <option key={y} value={y}>
-                    {y}
-                  </option>
-                ))}
-              </select>
+          {shownKeys.map((key) => (
+            // Year, then the team with its line style beside the color swatch,
+            // as on Season trends. Below lg the games drop to their own line,
+            // so the team name never gets squeezed.
+            <div key={key} className="flex flex-wrap items-end gap-4 lg:flex-nowrap">
+              <div className="flex w-full min-w-0 items-end gap-2 sm:gap-4 lg:flex-1">
+                <YearSelect value={years[key]} onChange={(y) => setYear(key, y)} label={SIDE_NAMES[key]} />
+                <div className="flex min-w-0 flex-1 items-end gap-2">
+                  <TeamPicker
+                    label={SIDE_NAMES[key]}
+                    value={teams[key]}
+                    onChange={(team) => setTeam(key, team)}
+                    teams={teamList}
+                    loading={loadingTeams}
+                    placeholder={SIDE_PLACEHOLDERS[key]}
+                    colorId={draw[key].colorId}
+                    onColorChange={(colorId) => setColor(key, colorId)}
+                    displayColor={fadedSwatch(key)?.color}
+                    displayColorNote={fadedSwatch(key)?.note}
+                  />
+                  <LineStylePicker
+                    value={draw[key].lineStyle}
+                    onChange={(style) => setLineStyle(key, style)}
+                    color={swatchColor(key)}
+                    sideName={SIDE_NAMES[key]}
+                  />
+                </div>
+              </div>
+              <GameMultiSelect
+                label={`${SIDE_NAMES[key]} games`}
+                teamName={teams[key]?.school ?? ''}
+                games={schedules[key].games}
+                selectedIds={schedules[key].selected}
+                onChange={schedules[key].setSelected}
+                loading={schedules[key].loading}
+                disabled={!teams[key]}
+              />
+              {key === 'c' && (
+                <button
+                  type="button"
+                  onClick={removeThird}
+                  className="inline-flex w-full items-center gap-1.5 text-sm text-neutral-500 hover:text-ink transition-colors lg:h-[46px] lg:w-6 lg:flex-shrink-0 lg:justify-center"
+                  aria-label="Remove Team C"
+                  title="Remove Team C"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                  <span className="lg:hidden">Remove Team C</span>
+                </button>
+              )}
+              {/* Keeps A and B lined up with C, whose row ends in its remove button. */}
+              {key !== 'c' && showThird && <span className="hidden lg:block lg:w-6 lg:flex-shrink-0" aria-hidden="true" />}
             </div>
+          ))}
+
+          <div className="flex flex-col-reverse gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-6">
             <div className="w-full sm:w-auto sm:flex-shrink-0">
               <button
                 onClick={() => handleCompare()}
@@ -605,10 +954,36 @@ const TeamCompareView: React.FC<TeamCompareViewProps> = ({
                 )}
               </button>
             </div>
+            <label
+              className={`inline-flex items-center gap-2 text-sm transition-colors ${
+                colorsShared ? 'text-neutral-700' : 'text-neutral-500'
+              }`}
+              title="When teams share a color, the newest season keeps it and older seasons are drawn lighter on the bar charts. Lines use their line style instead."
+            >
+              <input
+                type="checkbox"
+                checked={fadeShared}
+                onChange={(e) => handleFadeSharedChange(e.target.checked)}
+                className="h-4 w-4 rounded border-neutral-300 accent-[var(--accent)]"
+              />
+              Fade older seasons that share a color
+            </label>
+            {!showThird && (
+              <button
+                type="button"
+                onClick={addThird}
+                className="inline-flex items-center gap-1.5 self-start sm:self-auto text-sm font-medium text-neutral-600 hover:text-ink transition-colors"
+              >
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                Add a third team
+              </button>
+            )}
           </div>
         </div>
-        {teamA && teamB && teamA.school === teamB.school && (
-          <p className="text-sm text-amber-700 mt-3">Pick two different teams to compare.</p>
+        {sameSeasonTwice && (
+          <p className="text-sm text-amber-700 mt-3">
+            The same team and season are picked twice. Change the team or the season on one of them.
+          </p>
         )}
         {teamsError && (
           <p className="text-sm text-red-700 mt-3">
@@ -627,18 +1002,17 @@ const TeamCompareView: React.FC<TeamCompareViewProps> = ({
       {loading && (
         <div className="bg-neutral-100 border border-neutral-300 rounded-lg p-6 mb-8">
           <p className="text-neutral-700 font-medium">
-            Loading season data for both teams... this can take a moment.
+            Loading season data for {activeKeys.length > 2 ? 'all three teams' : 'both teams'}... this can take a
+            moment.
           </p>
         </div>
       )}
 
-      {!loading && result && chartData && (
+      {!loading && result && chartData && rushersData && passersData && receiversData && (
         <>
           <div className="mb-6">
-            <h2 className="headline text-[26px] text-ink">
-              {result.a.team} vs. {result.b.team}
-            </h2>
-            <p className="text-neutral-600">{result.year} season</p>
+            <h2 className="headline text-[26px] text-ink">{title.matchup}</h2>
+            <p className="text-neutral-600">{seasonsLine(loadedSides.map((s) => s.year))}</p>
             <GarbageTimeToggle
               className="mt-3"
               exclude={excludeGarbageTime}
@@ -648,16 +1022,13 @@ const TeamCompareView: React.FC<TeamCompareViewProps> = ({
             />
           </div>
 
-          {/* Consolidated box score: the two teams compared directly */}
-          {averagedA && averagedB && (
+          {/* Consolidated box score: the teams compared directly */}
+          {boxScoreSides && compareUrl && (
             <CompareBoxScore
-              teamA={result.a.team}
-              teamB={result.b.team}
-              statsA={averagedA}
-              statsB={averagedB}
-              colorA={colorA}
-              colorB={colorB}
-              year={result.year}
+              sides={boxScoreSides}
+              subtitle={embedSubtitle}
+              seasonLabel={title.year ? `${title.year} Season` : 'Season'}
+              sourceUrl={compareUrl}
               mode={boxScoreMode}
               onModeChange={handleBoxScoreModeChange}
             />
@@ -666,16 +1037,16 @@ const TeamCompareView: React.FC<TeamCompareViewProps> = ({
           {/* Comparison charts (same grid/order as Season trends) */}
           <TrendsChartsGrid
             chartData={chartData}
-            team={`${result.a.team} vs. ${result.b.team}`}
-            year={result.year}
-            gamesCount={Math.max(result.a.games.length, result.b.games.length)}
-            selectedTeamColor={colorA}
+            team={title.matchup}
+            year={firstYear}
+            gamesCount={mostGames}
+            selectedTeamColor={draw.a.colorId}
             perGameChartType={chartData.perGameChartType}
             hidePerGameLines={chartData.perGameChartType === 'bar'}
             embedOptions={compareEmbedOptions}
           />
 
-          {/* Player charts (both teams; per-team filter + top-N per chart) */}
+          {/* Player charts (every side; per-side filter + top-N per chart) */}
           <div className="mt-8">
             <h2 className="headline text-[26px] text-ink mb-3">Player charts</h2>
             <GarbageTimeToggle
@@ -691,28 +1062,20 @@ const TeamCompareView: React.FC<TeamCompareViewProps> = ({
                   <div className="flex flex-wrap items-center gap-3 px-6 py-4 border-b border-neutral-200">
                     <h3 className="headline relative top-px text-[17px] font-bold text-ink">Top rushers</h3>
                     <PlayerTeamFilter
-                      value={rushersFilter}
+                      value={effectiveFilter(rushersFilter)}
                       onChange={setRushersFilter}
-                      teamAName={result.a.team}
-                      teamBName={result.b.team}
+                      sides={playerSides}
                     />
                     <PlayerCountFilter value={rushersCount} onChange={setRushersCount} />
                     <ShareMenu
                       className="ml-auto"
                       title="Top Rushers"
-                      getEmbedCode={playerEmbed(
-                        'top-rushers',
-                        'Top Rushers',
-                        createPlayerData(selectPlayers(chartData.allRushers, rushersFilter, rushersCount), 'rush')
-                      )}
+                      getEmbedCode={playerEmbed('top-rushers', 'Top Rushers', rushersData)}
                     />
                   </div>
                   <div className="pt-4 px-4 pb-4 sm:pt-5 sm:px-6 sm:pb-6">
                     <div className="h-80">
-                      <Bar
-                        data={createPlayerData(selectPlayers(chartData.allRushers, rushersFilter, rushersCount), 'rush') as any}
-                        options={playerOptions}
-                      />
+                      <Bar data={rushersData as any} options={playerOptions} />
                     </div>
                   </div>
                 </div>
@@ -721,28 +1084,20 @@ const TeamCompareView: React.FC<TeamCompareViewProps> = ({
                   <div className="flex flex-wrap items-center gap-3 px-6 py-4 border-b border-neutral-200">
                     <h3 className="headline relative top-px text-[17px] font-bold text-ink">Top passers</h3>
                     <PlayerTeamFilter
-                      value={passersFilter}
+                      value={effectiveFilter(passersFilter)}
                       onChange={setPassersFilter}
-                      teamAName={result.a.team}
-                      teamBName={result.b.team}
+                      sides={playerSides}
                     />
                     <PlayerCountFilter value={passersCount} onChange={setPassersCount} />
                     <ShareMenu
                       className="ml-auto"
                       title="Top Passers"
-                      getEmbedCode={playerEmbed(
-                        'top-passers',
-                        'Top Passers',
-                        createPlayerData(selectPlayers(chartData.allPassers, passersFilter, passersCount), 'pass')
-                      )}
+                      getEmbedCode={playerEmbed('top-passers', 'Top Passers', passersData)}
                     />
                   </div>
                   <div className="pt-4 px-4 pb-4 sm:pt-5 sm:px-6 sm:pb-6">
                     <div style={{ height: '200px' }}>
-                      <Bar
-                        data={createPlayerData(selectPlayers(chartData.allPassers, passersFilter, passersCount), 'pass') as any}
-                        options={playerOptions}
-                      />
+                      <Bar data={passersData as any} options={playerOptions} />
                     </div>
                   </div>
                 </div>
@@ -752,28 +1107,20 @@ const TeamCompareView: React.FC<TeamCompareViewProps> = ({
                 <div className="flex flex-wrap items-center gap-3 px-6 py-4 border-b border-neutral-200">
                   <h3 className="headline relative top-px text-[17px] font-bold text-ink">Top receivers</h3>
                   <PlayerTeamFilter
-                    value={receiversFilter}
+                    value={effectiveFilter(receiversFilter)}
                     onChange={setReceiversFilter}
-                    teamAName={result.a.team}
-                    teamBName={result.b.team}
+                    sides={playerSides}
                   />
                   <PlayerCountFilter value={receiversCount} onChange={setReceiversCount} />
                   <ShareMenu
                     className="ml-auto"
                     title="Top Receivers"
-                    getEmbedCode={playerEmbed(
-                      'top-receivers',
-                      'Top Receivers',
-                      createPlayerData(selectPlayers(chartData.allReceivers, receiversFilter, receiversCount), 'receive')
-                    )}
+                    getEmbedCode={playerEmbed('top-receivers', 'Top Receivers', receiversData)}
                   />
                 </div>
                 <div className="pt-5 px-6 pb-6 sm:pt-5 sm:px-6 sm:pb-6">
                   <div className="h-[640px]">
-                    <Bar
-                      data={createPlayerData(selectPlayers(chartData.allReceivers, receiversFilter, receiversCount), 'receive') as any}
-                      options={playerOptions}
-                    />
+                    <Bar data={receiversData as any} options={playerOptions} />
                   </div>
                 </div>
               </div>
@@ -786,11 +1133,11 @@ const TeamCompareView: React.FC<TeamCompareViewProps> = ({
         <div className="text-center py-8">
           <div className="bg-white rounded-2xl shadow-sm border border-neutral-200 p-16">
             <GitCompareArrows className="h-16 w-16 text-neutral-400 mx-auto mb-4" />
-            <h3 className="headline text-[22px] font-bold text-ink mb-2">Compare two teams' seasons</h3>
+            <h3 className="headline text-[22px] font-bold text-ink mb-2">Compare teams and seasons</h3>
             <p className="text-neutral-600 max-w-md mx-auto">
-              Pick two teams, choose which games to include for each, then click Compare to see the
-              same season-trends charts — box score, success rate, explosiveness, play-type splits,
-              and player charts — with one team set directly against the other.
+              Pick two or three teams — or one team in different seasons — choose which games to include
+              for each, then click Compare to see the same season-trends charts — box score, success
+              rate, explosiveness, play-type splits, and player charts — set directly against each other.
             </p>
           </div>
         </div>

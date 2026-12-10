@@ -1,5 +1,6 @@
 import { getTeamColors } from './teamColors';
-import { colorPalette } from './colorPalette';
+// Palette ids and custom hex colors alike (see customColor.ts).
+import { resolveColorOption } from './customColor';
 
 interface TeamColors {
   success: string;
@@ -132,7 +133,7 @@ const colorOptionToTeamColors = (colorOption: { primary: string; light: string; 
 export const getDisplayTeamColors = (teamName: string, customColorId?: string): TeamColors => {
   // If custom color is specified and not 'default', use the custom color
   if (customColorId && customColorId !== 'default') {
-    const customColor = colorPalette.find(color => color.id === customColorId);
+    const customColor = resolveColorOption(customColorId);
     if (customColor) {
       return colorOptionToTeamColors(customColor);
     }
@@ -162,7 +163,7 @@ const rgbaToHex = (rgba: string): string => {
 export const getDisplayTeamColorsForPlayerChart = (teamName: string, customColorId?: string): TeamColors => {
   // If custom color is specified and not 'default', use the custom color with normal explosive darkening
   if (customColorId && customColorId !== 'default') {
-    const customColor = colorPalette.find(color => color.id === customColorId);
+    const customColor = resolveColorOption(customColorId);
     if (customColor) {
       // Special handling for gold colors - they get too dark with normal player chart logic
       if (customColor.id === 'gold' || customColor.id === 'dull-gold') {

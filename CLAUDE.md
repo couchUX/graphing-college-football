@@ -47,6 +47,8 @@ src/
   utils/               chart helpers, metrics, embed generators, accent, playType, analytics
                        urlState (query-string state), sessionViewState (see below),
                        shareImage + shareLink (see Sharing), garbageTime (see below)
+                       compareSides (Team vs. Team: per-side labels, line styles, bar tints)
+                       customColor (custom hex team colors beside the palette; see TODO.md Shipped)
 ```
 
 ### Design system

@@ -231,9 +231,15 @@ const urlContext = (): string[] => {
   const params = new URLSearchParams(window.location.search);
   const view = params.get('view');
   if (view === 'compare') {
-    const a = params.get('aTeam');
-    const b = params.get('bTeam');
-    return [a && b ? `${a} vs ${b}` : null, params.get('compareYear')].filter((v): v is string => Boolean(v));
+    // Up to three sides, each with its own season (older links share one).
+    const sides = ['a', 'b', 'c']
+      .map(k => ({ team: params.get(`${k}Team`), year: params.get(`${k}Year`) ?? params.get('compareYear') }))
+      .filter((s): s is { team: string; year: string | null } => Boolean(s.team));
+    if (sides.length < 2) return [];
+    const years = new Set(sides.map(s => s.year));
+    return years.size === 1
+      ? [sides.map(s => s.team).join(' vs '), sides[0].year].filter((v): v is string => Boolean(v))
+      : [sides.map(s => [s.year, s.team].filter(Boolean).join(' ')).join(' vs ')];
   }
   if (view === 'spTrends') {
     return [params.get('spTeam'), params.get('spTeamB')].filter((v): v is string => Boolean(v));

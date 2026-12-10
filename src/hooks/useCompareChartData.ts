@@ -7,20 +7,37 @@ import {
   getDisplayTeamColorsForPlayerChart,
 } from '../utils/displayTeamColors';
 import { calculateSeasonMetrics, calculatePerGameMetrics } from '../utils/seasonMetrics';
-import { createTeamVsOpponentBarData } from '../utils/chartHelpers';
+import { createMultiTeamBarData } from '../utils/chartHelpers';
 import { NCAA_AVERAGE_SR } from '../utils/chartConfig';
 import { aggregateSeasonPlayerStats } from '../utils/seasonPlayerStats';
+import {
+  barTints,
+  lineStyleProps,
+  sideLabels,
+  tintTeamColors,
+  type LineStyle,
+  type SideKey,
+} from '../utils/compareSides';
 
 // One side of a Team vs. Team comparison: the processed season for a single team.
 export interface CompareSide {
   team: string;
+  year: number;
   games: TeamGame[];
   allPlays: PlayData[];
   perGamePlays: Map<number, PlayData[]>;
-  // Game ids of the team's full (unfiltered) completed schedule, in
-  // chronological order. Used to place per-game points at their real schedule
-  // slot so a filtered-out game leaves a gap instead of shifting later games up.
-  allGameIds: number[];
+  // The team's full (unfiltered) completed schedule. Per-game points are
+  // placed by week from it, so a bye or a filtered-out game leaves a gap
+  // instead of shifting later games up.
+  schedule: TeamGame[];
+}
+
+/** A loaded side plus how the reader asked for it to be drawn. */
+export interface CompareSideView {
+  key: SideKey;
+  side: CompareSide;
+  colorId: string;
+  lineStyle: LineStyle;
 }
 
 const isPassPlay = (p: PlayData) =>
@@ -45,58 +62,72 @@ const perGameSplits = (side: CompareSide) =>
   });
 
 /**
- * Builds the same chart-data shape as useSeasonChartData, but comparing two
- * specific teams (A vs B) instead of a team vs. its average opponent. The 8
+ * Builds the same chart-data shape as useSeasonChartData, but comparing two or
+ * three specific team-seasons instead of a team vs. its average opponent. The
  * aggregate/per-game charts feed straight into TrendsChartsGrid; per-game line
- * charts use generic "Game N" labels since the two teams don't share a schedule.
+ * charts use generic "Game N" labels since the sides don't share a schedule.
+ *
+ * How the sides stay apart when two are the same team: on line charts, each
+ * side's own line style (solid/dashed/dotted); within a side, SR vs. XR and
+ * rush vs. pass are told apart by shade and point shape (circle vs. triangle).
+ * On bars, which can't be dashed, sides that share a color can fade (the
+ * reader's choice, `fadeShared`): the newest season keeps the full color and
+ * older ones are drawn lighter. With it off, every side draws in exactly the
+ * color picked for it.
  */
-export const useCompareChartData = (
-  a: CompareSide | null,
-  b: CompareSide | null,
-  colorA: string,
-  colorB: string,
-) => {
-  return useMemo(() => {
-    if (!a || !b || !a.allPlays.length || !b.allPlays.length) return null;
+export const useCompareChartData = (views: CompareSideView[], fadeShared = true) =>
+  useMemo(() => {
+    if (views.length < 2 || views.some((v) => !v.side.allPlays.length)) return null;
 
-    const colorsA = getDisplayTeamColors(a.team, colorA);
-    const colorsB = getDisplayTeamColors(b.team, colorB);
-    const playerColorsA = getDisplayTeamColorsForPlayerChart(a.team, colorA);
-    const playerColorsB = getDisplayTeamColorsForPlayerChart(b.team, colorB);
+    const labels = sideLabels(views.map((v) => v.side));
+    const tints = fadeShared
+      ? barTints(views.map((v) => ({ team: v.side.team, year: v.side.year, colorId: v.colorId })))
+      : views.map(() => 0);
 
-    const metricsA = calculateSeasonMetrics(a.allPlays, a.team);
-    const metricsB = calculateSeasonMetrics(b.allPlays, b.team);
-    const perGameA = calculatePerGameMetrics(a.perGamePlays, a.games, a.team);
-    const perGameB = calculatePerGameMetrics(b.perGamePlays, b.games, b.team);
+    const sides = views.map((v, i) => {
+      const { side } = v;
+      const colors = getDisplayTeamColors(side.team, v.colorId);
+      return {
+        key: v.key,
+        side,
+        label: labels[i],
+        // Lines keep the full team color; the line style does the separating.
+        colors,
+        barColors: tintTeamColors(colors, tints[i]),
+        playerColors: tintTeamColors(getDisplayTeamColorsForPlayerChart(side.team, v.colorId), tints[i]),
+        line: lineStyleProps(v.lineStyle),
+        metrics: calculateSeasonMetrics(side.allPlays, side.team),
+        perGame: calculatePerGameMetrics(side.perGamePlays, side.games, side.team),
+        splits: perGameSplits(side),
+        offensePlays: side.allPlays.filter((p) => p.offense === side.team),
 
-    const aPlays = a.allPlays.filter((p) => p.offense === a.team);
-    const bPlays = b.allPlays.filter((p) => p.offense === b.team);
+      };
+    });
 
     // ===== Bar charts (season aggregates) =====
     const overallPerformance = {
-      labels: [a.team, b.team],
+      labels: sides.map((s) => s.label),
       datasets: [
         {
           label: 'Explosiveness Rate (XR)',
-          data: [metricsA.explosivenessRate, metricsB.explosivenessRate],
-          backgroundColor: [colorsA.explosive, colorsB.explosive],
+          data: sides.map((s) => s.metrics.explosivenessRate),
+          backgroundColor: sides.map((s) => s.barColors.explosive),
           stack: 'SRXR',
           datalabels: { display: false },
         },
         {
           label: 'Success Rate (SR)',
-          data: [metricsA.successRate, metricsB.successRate],
-          backgroundColor: [colorsA.success, colorsB.success],
+          data: sides.map((s) => s.metrics.successRate),
+          backgroundColor: sides.map((s) => s.barColors.success),
           stack: 'SRXR',
           datalabels: {
             display: true,
-            formatter: (_value: number, context: any) =>
-              context.dataIndex === 0 ? metricsA.totalPlays : metricsB.totalPlays,
+            formatter: (_value: number, context: any) => sides[context.dataIndex]?.metrics.totalPlays,
           },
         },
         {
           type: 'line' as const,
-          data: [NCAA_AVERAGE_SR, NCAA_AVERAGE_SR],
+          data: sides.map(() => NCAA_AVERAGE_SR),
           label: 'NCAA Avg SR',
           borderColor: '#757575',
           borderWidth: 2,
@@ -106,7 +137,7 @@ export const useCompareChartData = (
         },
         {
           type: 'line' as const,
-          data: [null, null],
+          data: sides.map(() => null),
           label: '# Plays',
           backgroundColor: 'rgba(0, 0, 0, 0)',
           borderColor: 'rgba(0, 0, 0, 0)',
@@ -118,7 +149,10 @@ export const useCompareChartData = (
     };
 
     const bar = (category: 'quarter' | 'down' | 'playType' | 'redZone' | 'distance') =>
-      createTeamVsOpponentBarData(category, aPlays, bPlays, a.team, b.team, colorsA, colorsB);
+      createMultiTeamBarData(
+        category,
+        sides.map((s) => ({ plays: s.offensePlays, label: s.label, colors: s.barColors })),
+      );
 
     const performanceByDown = bar('down');
     const performanceByQuarter = bar('quarter');
@@ -127,64 +161,91 @@ export const useCompareChartData = (
     const performanceByDistance = bar('distance');
 
     // ===== Line charts (per-game trends) =====
-    // Place each game at its slot in that team's full schedule so filtering out
-    // games leaves a gap rather than shifting later games up; the two teams line
-    // up by game ordinal ("Game N"), roughly matching by time.
-    const splitsA = perGameSplits(a);
-    const splitsB = perGameSplits(b);
-    const selectedMax = Math.max(perGameA.length, perGameB.length);
-    const slotCount = Math.max(a.allGameIds.length, b.allGameIds.length, selectedMax);
-    const labels = Array.from({ length: slotCount }, (_, i) => `Game ${i + 1}`);
+    // The x-axis is the calendar of the season, not a game count: one slot per
+    // regular-season week (byes and filtered-out games stay empty, so every
+    // side's week 5 sits over week 5), then the postseason games in date order.
+    // Counting games instead lines sides up only when their byes happen to fall
+    // in the same weeks.
+    const isRegular = (g: TeamGame) => g.seasonType === 'regular';
+    const regularWeeks = sides.flatMap((s) => s.side.schedule.filter(isRegular).map((g) => g.week));
+    const firstWeek = regularWeeks.length ? Math.min(...regularWeeks) : 1;
+    const lastWeek = regularWeeks.length ? Math.max(...regularWeeks) : 0;
+    const weekCount = Math.max(0, lastWeek - firstWeek + 1);
+    const postseasonOf = (side: CompareSide) =>
+      side.schedule
+        .filter((g) => !isRegular(g))
+        .sort((x, y) => (x.startDate ?? '').localeCompare(y.startDate ?? ''));
+    const postCount = Math.max(0, ...sides.map((s) => postseasonOf(s.side).length));
+    const slotCount = weekCount + postCount;
+    const gameLabels = [
+      ...Array.from({ length: weekCount }, (_, i) => `Week ${firstWeek + i}`),
+      ...Array.from({ length: postCount }, (_, i) => (postCount === 1 ? 'Postseason' : `Post ${i + 1}`)),
+    ];
+    // gameId -> slot, per side: a game two sides played against each other
+    // shares one id, and in different seasons the same id can't recur anyway.
+    const slotMaps = new Map(
+      sides.map((s) => {
+        const slots = new Map<number, number>();
+        s.side.schedule.filter(isRegular).forEach((g) => slots.set(g.id, g.week - firstWeek));
+        postseasonOf(s.side).forEach((g, i) => slots.set(g.id, weekCount + i));
+        return [s.key, slots] as const;
+      }),
+    );
 
-    // gameId -> slot (index within each team's own full schedule). Separate maps
-    // per team: a game the two teams played against each other shares a single id
-    // but sits at a different slot in each schedule, so one shared map would
-    // collide and mis-place one team's point.
-    const slotByIdA = new Map<number, number>();
-    a.allGameIds.forEach((id, i) => slotByIdA.set(id, i));
-    const slotByIdB = new Map<number, number>();
-    b.allGameIds.forEach((id, i) => slotByIdB.set(id, i));
-
-    // One game per team: a single point per series reads better as grouped
-    // columns (Team A vs Team B per metric) than as one-dot lines. Require both
-    // sides to have exactly one game so the [0] accesses below are always safe.
-    const singleGame = perGameA.length === 1 && perGameB.length === 1;
-    const barCompare = (
-      catLabels: string[],
-      aVals: (number | null)[],
-      bVals: (number | null)[],
-    ) => ({
+    // One game per side: a single point per series reads better as grouped
+    // columns than as one-dot lines. Every side must have exactly one game so
+    // the [0] accesses below are always safe.
+    const singleGame = sides.every((s) => s.perGame.length === 1);
+    const barCompare = (catLabels: string[], values: (s: (typeof sides)[number]) => (number | null)[]) => ({
       labels: catLabels,
-      datasets: [
-        { label: a.team, data: aVals, backgroundColor: colorsA.success, datalabels: { display: false } },
-        { label: b.team, data: bVals, backgroundColor: colorsB.success, datalabels: { display: false } },
-      ],
+      datasets: sides.map((s) => ({
+        label: s.label,
+        data: values(s),
+        backgroundColor: s.barColors.success,
+        datalabels: { display: false },
+      })),
     });
 
-    const srSeries = (
-      perGame: typeof perGameA,
-      slots: Map<number, number>,
-      key: 'teamSR' | 'teamXR',
+    const slotted = (
+      s: (typeof sides)[number],
+      points: { gameId: number; value: number | null }[],
     ): (number | null)[] => {
       const arr: (number | null)[] = new Array(slotCount).fill(null);
-      perGame.forEach((g) => {
-        const slot = slots.get(g.gameId);
-        if (slot != null && slot < slotCount) arr[slot] = g[key] * 100;
+      points.forEach(({ gameId, value }) => {
+        const slot = slotMaps.get(s.key)?.get(gameId);
+        if (slot != null && slot < slotCount) arr[slot] = value;
       });
       return arr;
     };
-    const splitSeries = (
-      splits: ReturnType<typeof perGameSplits>,
-      slots: Map<number, number>,
-      key: 'rushRate' | 'rushSR' | 'passSR',
-    ): (number | null)[] => {
-      const arr: (number | null)[] = new Array(slotCount).fill(null);
-      splits.forEach((s) => {
-        const slot = slots.get(s.gameId);
-        if (slot != null && slot < slotCount) arr[slot] = s[key];
-      });
-      return arr;
-    };
+    const srSeries = (s: (typeof sides)[number], key: 'teamSR' | 'teamXR') =>
+      slotted(s, s.perGame.map((g) => ({ gameId: g.gameId, value: g[key] * 100 })));
+    const splitSeries = (s: (typeof sides)[number], key: 'rushRate' | 'rushSR' | 'passSR') =>
+      slotted(s, s.splits.map((g) => ({ gameId: g.gameId, value: g[key] })));
+
+    /** One side's line: its color, its dash, and a circle or a triangle. */
+    const sideLine = (
+      s: (typeof sides)[number],
+      label: string,
+      data: (number | null)[],
+      color: string,
+      shape: 'circle' | 'triangle',
+      order: number,
+    ) => ({
+      label,
+      data,
+      borderColor: color,
+      backgroundColor: 'transparent',
+      borderWidth: 2.5,
+      borderDash: s.line.borderDash,
+      borderCapStyle: s.line.borderCapStyle,
+      pointRadius: shape === 'triangle' ? 4.5 : 3.5,
+      pointStyle: shape,
+      pointBackgroundColor: color,
+      spanGaps: false,
+      tension: 0.15,
+      datalabels: { display: false },
+      order,
+    });
 
     // Fresh instance per chart — Chart.js can attach internal state to dataset
     // objects, so the NCAA reference area must not be shared across charts.
@@ -202,212 +263,77 @@ export const useCompareChartData = (
     });
 
     const srxrByGame = singleGame
-      ? barCompare(
-          ['Success rate', 'Explosiveness'],
-          [perGameA[0].teamSR * 100, perGameA[0].teamXR * 100],
-          [perGameB[0].teamSR * 100, perGameB[0].teamXR * 100],
-        )
+      ? barCompare(['Success rate', 'Explosiveness'], (s) => [s.perGame[0].teamSR * 100, s.perGame[0].teamXR * 100])
       : {
-      labels,
-      datasets: [
-        ncaaArea(),
-        {
-          label: `${a.team} SR`,
-          data: srSeries(perGameA, slotByIdA, 'teamSR'),
-          borderColor: colorsA.success,
-          backgroundColor: 'transparent',
-          borderWidth: 2.5,
-          pointRadius: 3.5,
-          pointBackgroundColor: colorsA.success,
-          spanGaps: false,
-          tension: 0.15,
-          datalabels: { display: false },
-          order: 1,
-        },
-        {
-          label: `${a.team} XR`,
-          data: srSeries(perGameA, slotByIdA, 'teamXR'),
-          borderColor: colorsA.explosive,
-          backgroundColor: 'transparent',
-          borderWidth: 2.5,
-          borderDash: [5, 3],
-          pointRadius: 3.5,
-          pointBackgroundColor: colorsA.explosive,
-          spanGaps: false,
-          tension: 0.15,
-          datalabels: { display: false },
-          order: 2,
-        },
-        {
-          label: `${b.team} SR`,
-          data: srSeries(perGameB, slotByIdB, 'teamSR'),
-          borderColor: colorsB.success,
-          backgroundColor: 'transparent',
-          borderWidth: 2.5,
-          pointRadius: 3.5,
-          pointBackgroundColor: colorsB.success,
-          spanGaps: false,
-          tension: 0.15,
-          datalabels: { display: false },
-          order: 3,
-        },
-        {
-          label: `${b.team} XR`,
-          data: srSeries(perGameB, slotByIdB, 'teamXR'),
-          borderColor: colorsB.explosive,
-          backgroundColor: 'transparent',
-          borderWidth: 2.5,
-          borderDash: [5, 3],
-          pointRadius: 3.5,
-          pointBackgroundColor: colorsB.explosive,
-          spanGaps: false,
-          tension: 0.15,
-          datalabels: { display: false },
-          order: 4,
-        },
-      ],
-    };
+          labels: gameLabels,
+          datasets: [
+            ncaaArea(),
+            ...sides.flatMap((s, i) => [
+              sideLine(s, `${s.label} SR`, srSeries(s, 'teamSR'), s.colors.success, 'circle', i * 2 + 1),
+              sideLine(s, `${s.label} XR`, srSeries(s, 'teamXR'), s.colors.explosive, 'triangle', i * 2 + 2),
+            ]),
+          ],
+        };
 
     const rushRateByGame = singleGame
-      ? barCompare(['Rush rate'], [splitsA[0].rushRate], [splitsB[0].rushRate])
+      ? barCompare(['Rush rate'], (s) => [s.splits[0].rushRate])
       : {
-      labels,
-      datasets: [
-        {
-          type: 'line' as const,
-          label: '50% Line',
-          data: Array(slotCount).fill(50),
-          borderColor: 'rgba(0,0,0,0.15)',
-          borderWidth: 1.5,
-          pointRadius: 0,
-          fill: false,
-          tension: 0,
-          datalabels: { display: false },
-          order: 10,
-        },
-        {
-          label: `${a.team} Rush Rate`,
-          data: splitSeries(splitsA, slotByIdA, 'rushRate'),
-          borderColor: colorsA.success,
-          backgroundColor: 'transparent',
-          borderWidth: 2.5,
-          pointRadius: 3.5,
-          spanGaps: false,
-          tension: 0.15,
-          datalabels: { display: false },
-          order: 1,
-        },
-        {
-          label: `${b.team} Rush Rate`,
-          data: splitSeries(splitsB, slotByIdB, 'rushRate'),
-          borderColor: colorsB.success,
-          backgroundColor: 'transparent',
-          borderWidth: 2.5,
-          pointRadius: 3.5,
-          spanGaps: false,
-          tension: 0.15,
-          datalabels: { display: false },
-          order: 2,
-        },
-      ],
-    };
+          labels: gameLabels,
+          datasets: [
+            {
+              type: 'line' as const,
+              label: '50% Line',
+              data: Array(slotCount).fill(50),
+              borderColor: 'rgba(0,0,0,0.15)',
+              borderWidth: 1.5,
+              pointRadius: 0,
+              fill: false,
+              tension: 0,
+              datalabels: { display: false },
+              order: 10,
+            },
+            ...sides.map((s, i) =>
+              sideLine(s, `${s.label} Rush Rate`, splitSeries(s, 'rushRate'), s.colors.success, 'circle', i + 1),
+            ),
+          ],
+        };
 
+    // Labels end in "Rush SR" / "Pass SR": TrendsChartsGrid's play-type filter
+    // keys on those suffixes.
     const rushPassByGame = singleGame
-      ? barCompare(
-          ['Rush SR', 'Pass SR'],
-          [splitsA[0].rushSR, splitsA[0].passSR],
-          [splitsB[0].rushSR, splitsB[0].passSR],
-        )
+      ? barCompare(['Rush SR', 'Pass SR'], (s) => [s.splits[0].rushSR, s.splits[0].passSR])
       : {
-      labels,
-      datasets: [
-        ncaaArea(),
-        {
-          label: `${a.team} Rush SR`,
-          data: splitSeries(splitsA, slotByIdA, 'rushSR'),
-          borderColor: colorsA.success,
-          backgroundColor: 'transparent',
-          borderWidth: 2.5,
-          pointRadius: 3.5,
-          pointStyle: 'circle',
-          spanGaps: false,
-          tension: 0.15,
-          datalabels: { display: false },
-          order: 1,
-        },
-        {
-          label: `${a.team} Pass SR`,
-          data: splitSeries(splitsA, slotByIdA, 'passSR'),
-          borderColor: colorsA.explosive,
-          backgroundColor: 'transparent',
-          borderWidth: 2.5,
-          borderDash: [4, 4],
-          pointRadius: 4.5,
-          pointStyle: 'triangle',
-          spanGaps: false,
-          tension: 0.15,
-          datalabels: { display: false },
-          order: 2,
-        },
-        {
-          label: `${b.team} Rush SR`,
-          data: splitSeries(splitsB, slotByIdB, 'rushSR'),
-          borderColor: colorsB.success,
-          backgroundColor: 'transparent',
-          borderWidth: 2.5,
-          pointRadius: 3.5,
-          pointStyle: 'circle',
-          spanGaps: false,
-          tension: 0.15,
-          datalabels: { display: false },
-          order: 3,
-        },
-        {
-          label: `${b.team} Pass SR`,
-          data: splitSeries(splitsB, slotByIdB, 'passSR'),
-          borderColor: colorsB.explosive,
-          backgroundColor: 'transparent',
-          borderWidth: 2.5,
-          borderDash: [4, 4],
-          pointRadius: 4.5,
-          pointStyle: 'triangle',
-          spanGaps: false,
-          tension: 0.15,
-          datalabels: { display: false },
-          order: 4,
-        },
-      ],
-    };
+          labels: gameLabels,
+          datasets: [
+            ncaaArea(),
+            ...sides.flatMap((s, i) => [
+              sideLine(s, `${s.label} Rush SR`, splitSeries(s, 'rushSR'), s.colors.success, 'circle', i * 2 + 1),
+              sideLine(s, `${s.label} Pass SR`, splitSeries(s, 'passSR'), s.colors.explosive, 'triangle', i * 2 + 2),
+            ]),
+          ],
+        };
 
-    // ===== Player charts (both teams, tagged for per-team filtering) =====
-    const statsA = aggregateSeasonPlayerStats(a.allPlays, a.team);
-    const statsB = aggregateSeasonPlayerStats(b.allPlays, b.team);
-    const tag = (players: any[], team: string, teamColors: any) =>
-      players.map((p) => ({ ...p, team, teamColors }));
+    // ===== Player charts (every side, tagged for per-side filtering) =====
+    // When the sides span seasons, each player carries a season tag ("'24")
+    // for his axis label: the same quarterback can turn up once per year.
+    const multiSeason = new Set(sides.map((s) => s.side.year)).size > 1;
+    const stats = sides.map((s) => aggregateSeasonPlayerStats(s.side.allPlays, s.side.team));
+    const tag = (players: any[], s: (typeof sides)[number]) =>
+      players.map((p) => ({
+        ...p,
+        seasonTag: multiSeason ? `'${String(s.side.year).slice(-2)}` : null,
+        side: s.key,
+        team: s.side.team,
+        teamColors: s.playerColors,
+      }));
 
-    const allRushers = [
-      ...tag(statsA.topRushers, a.team, playerColorsA),
-      ...tag(statsB.topRushers, b.team, playerColorsB),
-    ];
-    const allPassers = [
-      ...tag(statsA.topPassers, a.team, playerColorsA),
-      ...tag(statsB.topPassers, b.team, playerColorsB),
-    ];
-    const allReceivers = [
-      ...tag(statsA.topReceivers, a.team, playerColorsA),
-      ...tag(statsB.topReceivers, b.team, playerColorsB),
-    ];
+    const allRushers = sides.flatMap((s, i) => tag(stats[i].topRushers, s));
+    const allPassers = sides.flatMap((s, i) => tag(stats[i].topPassers, s));
+    const allReceivers = sides.flatMap((s, i) => tag(stats[i].topReceivers, s));
 
     return {
-      teamA: a.team,
-      teamB: b.team,
+      sides: sides.map((s) => ({ key: s.key, label: s.label, team: s.side.team, year: s.side.year })),
       perGameChartType: (singleGame ? 'bar' : 'line') as 'bar' | 'line',
-      colorsA,
-      colorsB,
-      metricsA,
-      metricsB,
-      perGameA,
-      perGameB,
       overallPerformance,
       performanceByDown,
       performanceByQuarter,
@@ -421,5 +347,4 @@ export const useCompareChartData = (
       allPassers,
       allReceivers,
     };
-  }, [a, b, colorA, colorB]);
-};
+  }, [views, fadeShared]);

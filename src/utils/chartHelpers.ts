@@ -217,26 +217,13 @@ export const createBelowZeroArea = (maxX: number, minY: number = -50) => ({
   }
 });
 
-// Helper function to create team vs opponent bar chart data
-export const createTeamVsOpponentBarData = (
-  category: 'quarter' | 'down' | 'playType' | 'redZone' | 'distance',
-  teamPlays: PlayData[],
-  opponentPlays: PlayData[],
-  team: string,
-  opponentTeam: string,
-  teamColors: any,
-  opponentColors: any
+// Order a category's labels the way every SR/XR-by-category chart reads them:
+// quarters in game order, Rush before Pass, Red Zone before the rest of the
+// field, everything else alphabetical. Sorts in place.
+const sortCategoryLabels = (
+  allLabels: string[],
+  category: 'quarter' | 'down' | 'playType' | 'redZone' | 'distance'
 ) => {
-  const teamData = groupByCategory(teamPlays, category);
-  const opponentData = groupByCategory(opponentPlays, category);
-  
-  // Get all unique labels from both teams
-  const allLabels = Array.from(new Set([
-    ...teamData.map(d => d.label),
-    ...opponentData.map(d => d.label)
-  ]));
-  
-  // Custom sort based on category
   if (category === 'quarter') {
     // Sort quarters in the correct order: Q1, Q2, Q3, Q4, OT
     const quarterOrder = ['Q1', 'Q2', 'Q3', 'Q4', 'OT'];
@@ -263,6 +250,28 @@ export const createTeamVsOpponentBarData = (
     // Default alphabetical sort for other categories
     allLabels.sort();
   }
+};
+
+// Helper function to create team vs opponent bar chart data
+export const createTeamVsOpponentBarData = (
+  category: 'quarter' | 'down' | 'playType' | 'redZone' | 'distance',
+  teamPlays: PlayData[],
+  opponentPlays: PlayData[],
+  team: string,
+  opponentTeam: string,
+  teamColors: any,
+  opponentColors: any
+) => {
+  const teamData = groupByCategory(teamPlays, category);
+  const opponentData = groupByCategory(opponentPlays, category);
+  
+  // Get all unique labels from both teams
+  const allLabels = Array.from(new Set([
+    ...teamData.map(d => d.label),
+    ...opponentData.map(d => d.label)
+  ]));
+  
+  sortCategoryLabels(allLabels, category);
 
   // Create data arrays ensuring all labels are represented
   const teamSR = allLabels.map(label => {
@@ -368,6 +377,77 @@ export const createTeamVsOpponentBarData = (
         datalabels: {
           display: false
         }
+      }
+    ]
+  };
+};
+
+/**
+ * createTeamVsOpponentBarData for any number of teams (Team vs. Team, up to
+ * three sides): one XR-over-SR stack per team, in the order given, with the
+ * same play-count labels, NCAA reference line and "# Plays" legend entry.
+ */
+export const createMultiTeamBarData = (
+  category: 'quarter' | 'down' | 'playType' | 'redZone' | 'distance',
+  teams: { plays: PlayData[]; label: string; colors: { success: string; explosive: string } }[]
+) => {
+  const grouped = teams.map(t => groupByCategory(t.plays, category));
+  const allLabels = Array.from(new Set(grouped.flatMap(g => g.map(d => d.label))));
+  sortCategoryLabels(allLabels, category);
+
+  const datasets = teams.flatMap((team, i) => {
+    const pick = (key: 'sr' | 'xr' | 'count') =>
+      allLabels.map(label => grouped[i].find(d => d.label === label)?.[key] ?? 0);
+    const counts = pick('count');
+    const stack = `Team ${i + 1}`;
+    return [
+      {
+        data: pick('xr'),
+        stack,
+        label: `${team.label} XR`,
+        backgroundColor: team.colors.explosive,
+        datalabels: { display: false }
+      },
+      {
+        data: pick('sr'),
+        stack,
+        label: `${team.label} SR`,
+        backgroundColor: team.colors.success,
+        datalabels: {
+          display: true,
+          formatter: (_value: number, context: any) => counts[context.dataIndex]
+        }
+      }
+    ];
+  });
+
+  return {
+    labels: allLabels,
+    datasets: [
+      ...datasets,
+      // NCAA Average reference line
+      {
+        type: 'line' as const,
+        data: Array(allLabels.length).fill(NCAA_AVERAGE_SR),
+        label: "NCAA Avg SR",
+        borderColor: '#757575',
+        borderWidth: 2,
+        borderDash: [3, 3],
+        pointRadius: 0,
+        datalabels: { display: false }
+      },
+      // Legend-only "# Plays" entry, as in the two-team version
+      {
+        type: 'line' as const,
+        data: Array(allLabels.length).fill(null),
+        label: "# Plays",
+        backgroundColor: 'rgba(0, 0, 0, 0)',
+        borderColor: 'rgba(0, 0, 0, 0)',
+        borderWidth: 0,
+        pointRadius: 0,
+        showLine: false,
+        fill: false,
+        datalabels: { display: false }
       }
     ]
   };

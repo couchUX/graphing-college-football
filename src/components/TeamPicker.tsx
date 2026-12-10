@@ -4,6 +4,8 @@ import { Check, ChevronDown, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { Team } from '../services/api';
 import { colorPalette } from '../utils/colorPalette';
+import { resolveColorOption } from '../utils/customColor';
+import CustomColorField from './CustomColorField';
 import { getTeamColors } from '../utils/teamColors';
 
 interface TeamPickerProps {
@@ -18,6 +20,10 @@ interface TeamPickerProps {
   // swatch is rendered inside the input that opens a palette dropdown.
   colorId?: string;
   onColorChange?: (colorId: string) => void;
+  // What the inline swatch shows when the color drawn isn't simply the one
+  // picked (Team vs. Team fading an older season that shares its color).
+  displayColor?: string;
+  displayColorNote?: string;
   // When provided and a team is selected, a "Clear" link is shown in this
   // field's label row so optional pickers can be reset back to empty.
   onClear?: () => void;
@@ -40,6 +46,8 @@ const TeamPicker: React.FC<TeamPickerProps> = ({
   placeholder = 'e.g., Alabama',
   colorId,
   onColorChange,
+  displayColor,
+  displayColorNote,
   onClear,
 }) => {
   const inputId = useId();
@@ -68,7 +76,7 @@ const TeamPicker: React.FC<TeamPickerProps> = ({
   const swatchColor = (() => {
     if (!value) return '#6B7280';
     if (!colorId || colorId === 'default') return teamDefaultSwatch(value);
-    return colorPalette.find((c) => c.id === colorId)?.primary ?? '#6B7280';
+    return resolveColorOption(colorId)?.primary ?? '#6B7280';
   })();
 
   const filteredTeams =
@@ -116,13 +124,13 @@ const TeamPicker: React.FC<TeamPickerProps> = ({
                 <button
                   type="button"
                   className="w-5 h-5 rounded border border-neutral-200 cursor-pointer hover:scale-110 transition-transform"
-                  style={{ backgroundColor: swatchColor }}
+                  style={{ backgroundColor: displayColor ?? swatchColor }}
                   onClick={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
                     setShowColorPicker((s) => !s);
                   }}
-                  title="Team chart color"
+                  title={displayColorNote ?? 'Team chart color'}
                   aria-label="Choose team chart color"
                 />
               )}
@@ -211,6 +219,12 @@ const TeamPicker: React.FC<TeamPickerProps> = ({
                   />
                 ))}
               </div>
+              <CustomColorField
+                value={colorId ?? 'default'}
+                seed={swatchColor}
+                onCommit={(id) => onColorChange?.(id)}
+                onDone={() => setShowColorPicker(false)}
+              />
             </div>
           )}
         </div>
