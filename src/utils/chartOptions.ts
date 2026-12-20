@@ -1,5 +1,23 @@
 import { ChartOptions } from 'chart.js';
-import { percentCallback, legendFilter, baseTooltipCallback, tooltipWithPlayText, enhancedDatalabelsConfig, disabledDatalabelsConfig } from './chartConfig';
+import {
+  percentCallback,
+  epaCallback,
+  legendFilter,
+  baseTooltipCallback,
+  epaTooltipCallback,
+  tooltipWithPlayText,
+  epaTooltipWithPlayText,
+  enhancedDatalabelsConfig,
+  disabledDatalabelsConfig,
+} from './chartConfig';
+import type { ChartMetric, EpaChartContext } from './epa';
+
+/**
+ * The y axis for a running EPA-per-play line. Fixed rather than fitted: one
+ * play is the whole average at the start of a game, and a single long
+ * touchdown would otherwise stretch the axis for the other hundred plays.
+ */
+const EPA_RUNNING_AXIS = { min: -1, max: 1, ticks: { callback: epaCallback } };
 
 // Enhanced base options with improved datalabels from Bolt
 export const createBaseOptions = (): ChartOptions<any> => ({
@@ -28,7 +46,7 @@ export const createBaseOptions = (): ChartOptions<any> => ({
 });
 
 // Line chart options for play number charts (SR/XR over time)
-export const createLineOptionsPlayNumberSRXR = (): ChartOptions<'line'> => ({
+export const createLineOptionsPlayNumberSRXR = (metric: ChartMetric = 'sr'): ChartOptions<'line'> => ({
   ...createBaseOptions(),
   scales: {
     x: {
@@ -47,7 +65,7 @@ export const createLineOptionsPlayNumberSRXR = (): ChartOptions<'line'> => ({
         display: false // Hide default gridlines since we're using quarter lines
       }
     },
-    y: {
+    y: metric === 'epa' ? EPA_RUNNING_AXIS : {
       max: 1,
       min: 0,
       ticks: { callback: percentCallback }
@@ -70,13 +88,13 @@ export const createLineOptionsPlayNumberSRXR = (): ChartOptions<'line'> => ({
         filter: legendFilter
       }
     },
-    tooltip: tooltipWithPlayText
+    tooltip: metric === 'epa' ? epaTooltipWithPlayText : tooltipWithPlayText
   }
 });
 
 
 // Line chart options for team play number charts
-export const createLineOptionsTeamPlay = (): ChartOptions<'line'> => ({
+export const createLineOptionsTeamPlay = (metric: ChartMetric = 'sr'): ChartOptions<'line'> => ({
   ...createBaseOptions(),
   scales: {
     x: {
@@ -95,7 +113,7 @@ export const createLineOptionsTeamPlay = (): ChartOptions<'line'> => ({
         display: false
       }
     },
-    y: {
+    y: metric === 'epa' ? EPA_RUNNING_AXIS : {
       max: 1,
       min: 0,
       ticks: { callback: percentCallback }
@@ -107,7 +125,7 @@ export const createLineOptionsTeamPlay = (): ChartOptions<'line'> => ({
   plugins: {
     ...createBaseOptions().plugins,
     datalabels: disabledDatalabelsConfig,
-    tooltip: tooltipWithPlayText,
+    tooltip: metric === 'epa' ? epaTooltipWithPlayText : tooltipWithPlayText,
     legend: {
       ...createBaseOptions().plugins?.legend,
       labels: {
@@ -133,18 +151,29 @@ export const createLineOptionsTeamPlay = (): ChartOptions<'line'> => ({
 });
 
 // Bar chart options
-export const createBarOptions = (): ChartOptions<'bar'> => ({
+export const createBarOptions = (metric: ChartMetric = 'sr'): ChartOptions<'bar'> => ({
   ...createBaseOptions(),
   scales: {
-    y: {
-      max: 1,
-      min: 0,
-      stacked: false,
-      ticks: { callback: percentCallback }
-    }
+    y: metric === 'epa'
+      ? {
+          // EPA per play runs negative; keep zero and the 0.13 line in view.
+          suggestedMin: -0.25,
+          suggestedMax: 0.5,
+          stacked: false,
+          ticks: { callback: epaCallback }
+        }
+      : {
+          max: 1,
+          min: 0,
+          stacked: false,
+          ticks: { callback: percentCallback }
+        }
   },
   plugins: {
     ...createBaseOptions().plugins,
+    ...(metric === 'epa'
+      ? { tooltip: { ...createBaseOptions().plugins?.tooltip, callbacks: { label: epaTooltipCallback } } }
+      : {}),
     legend: {
       ...createBaseOptions().plugins?.legend,
       labels: {
@@ -179,13 +208,15 @@ export const createBarOptions = (): ChartOptions<'bar'> => ({
               const dataset = chart.data.datasets[index];
               if (!dataset || !dataset.data) return false;
               if (dataset.label === '# Plays') return true; // Always show # Plays
+              // Non-zero rather than positive: EPA bars can run negative.
               return dataset.data.some((value) => {
                 if (typeof value === 'number') {
-                  return value > 0;
+                  return value !== 0;
                 }
                 // Handle other data types like Point, BubbleDataPoint, etc.
                 if (value && typeof value === 'object' && 'y' in value) {
-                  return (value as any).y > 0;
+                  const y = (value as { y: unknown }).y;
+                  return y !== 0 && y !== null;
                 }
                 return false;
               });
@@ -199,7 +230,7 @@ export const createBarOptions = (): ChartOptions<'bar'> => ({
 });
 
 // Play map options
-export const createPlayMapOptions = (minY: number, maxY: number): ChartOptions<'line'> => ({
+export const createPlayMapOptions = (minY: number, maxY: number, metric: ChartMetric = 'sr'): ChartOptions<'line'> => ({
   ...createBaseOptions(),
   scales: {
     x: {
@@ -216,7 +247,7 @@ export const createPlayMapOptions = (minY: number, maxY: number): ChartOptions<'
       }
     },
     y: { 
-      title: { display: true, text: 'Yards Gained' },
+      title: { display: true, text: metric === 'epa' ? 'EPA' : 'Yards Gained' },
       min: minY,
       max: maxY
     }
@@ -234,7 +265,13 @@ export const createPlayMapOptions = (minY: number, maxY: number): ChartOptions<'
                !tooltipItem.dataset.label.includes('Drive');
       },
       callbacks: {
-        label: (context: any) => {
+        label: metric === 'epa' ? (context: EpaChartContext) => {
+          const lines = [`${context.dataset.label}: ${Number(context.parsed.y).toFixed(2)} EPA`];
+          const point = context.raw || {};
+          if (point.dd) lines.push(point.dd);
+          if (point.text) lines.push(point.text);
+          return lines;
+        } : (context: any) => {
           // Format Average Extra Yards to 2 decimal places
           const yValue = context.dataset.label === 'Avg Extra Yards'
             ? context.parsed.y.toFixed(2)
@@ -324,7 +361,8 @@ export const createDriveOptions = (teamDriveData: any[], opponentDriveData: any[
 });
 
 // Enhanced player options with stacked configuration
-export const createPlayerOptions = (): ChartOptions<'bar'> => ({
+export const createPlayerOptions = (metric: ChartMetric = 'sr'): ChartOptions<'bar'> =>
+  metric === 'epa' ? createEpaPlayerOptions() : ({
   ...createBaseOptions(),
   indexAxis: 'y' as const,
   scales: {
@@ -354,6 +392,40 @@ export const createPlayerOptions = (): ChartOptions<'bar'> => ({
         boxHeight: 12, // Keep 1:1 ratio
         padding: 12,
         filter: legendFilter
+      }
+    }
+  }
+});
+
+/**
+ * Player charts in EPA mode: one bar per player, their total EPA, read with
+ * plays and EPA per play in the tooltip. The plays ride on the dataset as a
+ * parallel array so the tooltip stays closure-free for embeds.
+ */
+const createEpaPlayerOptions = (): ChartOptions<'bar'> => ({
+  ...createBaseOptions(),
+  indexAxis: 'y' as const,
+  scales: {
+    x: {
+      title: { display: true, text: 'Total EPA' },
+      ticks: { callback: (value: number | string) => Number(value).toFixed(1) },
+    },
+    y: {},
+  },
+  plugins: {
+    ...createBaseOptions().plugins,
+    legend: { display: false },
+    tooltip: {
+      callbacks: {
+        label: (context: EpaChartContext) => {
+          const total = Number(context.parsed.x);
+          const plays = (context.dataset.epaPlays && context.dataset.epaPlays[context.dataIndex]) || 0;
+          const lines = [`Total EPA: ${total.toFixed(2)}`];
+          if (plays > 0) {
+            lines.push(`${plays} ${plays === 1 ? 'play' : 'plays'}, ${(total / plays).toFixed(2)} per play`);
+          }
+          return lines;
+        }
       }
     }
   }

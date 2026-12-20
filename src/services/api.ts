@@ -17,7 +17,7 @@ export interface ApiPlayData {
   yards_gained: number;
   play_type: string;
   play_text: string;
-  ppa: number;
+  ppa: number | null;
   quarter: number;
   clock: {
     minutes: number;

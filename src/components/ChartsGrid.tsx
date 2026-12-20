@@ -7,6 +7,8 @@ import { track } from '../utils/analytics';
 import GameWaveChart, { GAME_WAVE_ID, GAME_WAVE_TITLE } from './GameWaveChart';
 import ChartCard from './ChartCard';
 import GarbageTimeToggle from './GarbageTimeToggle';
+import MetricToggle from './MetricToggle';
+import { EPA_DEFINITION, METRIC_PARAM, metricParamValue, type ChartMetric } from '../utils/epa';
 import {
   createLineOptionsPlayNumberSRXR,
   createLineOptionsTeamPlay,
@@ -52,6 +54,10 @@ interface ChartsGridProps {
   excludeGarbageTime?: boolean;
   /** Flips the page's garbage-time setting; given, each section header carries the switch. */
   onExcludeGarbageTimeChange?: (exclude: boolean) => void;
+  /** SR or EPA for the team and player charts (rush rate, Game Wave and win probability don't change). */
+  metric?: ChartMetric;
+  /** Flips the page's metric; given, the team and player sections carry the switch. */
+  onMetricChange?: (metric: ChartMetric) => void;
 }
 
 /** A chart as both a rendered node and everything its embed needs. */
@@ -66,8 +72,31 @@ interface ChartEntry {
   mobileHeight?: number;
 }
 
+/** Charts that switch to EPA in EPA mode. */
+const hasEpaVersion = (chartId: string) =>
+  chartId !== 'win-probability' && !chartId.includes('rush-rate');
+
 /** Chart-specific bullets for the embed's "Data definitions" accordion. */
-const definitionsFor = (chartId: string): string[] => {
+const definitionsFor = (chartId: string, metric: ChartMetric = 'sr'): string[] => {
+  if (metric === 'epa' && hasEpaVersion(chartId)) {
+    if (chartId.includes('play-map')) {
+      return [
+        EPA_DEFINITION,
+        '<strong>Play Map:</strong> Each point is one play at its EPA; filled points gained expected points',
+        '<strong>Circles:</strong> Rushing plays, <strong>Triangles:</strong> Passing plays',
+      ];
+    }
+    if (chartId.startsWith('top-')) {
+      return [EPA_DEFINITION, '<strong>Bars:</strong> Each player\u2019s total EPA; a pass play counts for both the passer and the receiver'];
+    }
+    if (chartId.endsWith('-bars') || chartId === 'overall-team-performance') {
+      return [EPA_DEFINITION, '<strong># Plays:</strong> Numbers shown in bars represent total play counts'];
+    }
+    if (chartId.includes('drive-metrics')) {
+      return [EPA_DEFINITION, '<strong>Play counts:</strong> Gray bars show number of plays in each drive'];
+    }
+    return [EPA_DEFINITION, '<strong>Lines:</strong> Running EPA per play; the gray band marks the 0.13 FBS average'];
+  }
   if (chartId === 'win-probability') {
     return [
       '<strong>Win Probability:</strong> Likelihood of winning based on game situation',
@@ -144,6 +173,8 @@ const ChartsGrid: React.FC<ChartsGridProps> = ({
   rawApiData = [],
   excludeGarbageTime = false,
   onExcludeGarbageTimeChange,
+  metric = 'sr',
+  onMetricChange,
 }) => {
   // Player chart team filters, seeded from the URL so shared links keep them.
   const initialTeamFilter = () =>
@@ -179,7 +210,8 @@ const ChartsGrid: React.FC<ChartsGridProps> = ({
     selectedOpponentColor,
     winProbabilityData,
     rawApiData,
-    excludeGarbageTime
+    excludeGarbageTime,
+    metric
   );
 
   // What a copied chart says about the plays it leaves out.
@@ -215,16 +247,20 @@ const ChartsGrid: React.FC<ChartsGridProps> = ({
 
   // Options are pure functions of their inputs; rebuilding them on every
   // render handed 19 charts brand-new option objects on each filter change.
-  const lineOptionsPlayNumberSRXR = useMemo(() => createLineOptionsPlayNumberSRXR(), []);
-  const lineOptionsTeamPlay = useMemo(() => createLineOptionsTeamPlay(), []);
-  const barOptions = useMemo(() => createBarOptions(), []);
-  const playerOptions = useMemo(() => createPlayerOptions(), []);
+  const lineOptionsPlayNumberSRXR = useMemo(() => createLineOptionsPlayNumberSRXR(metric), [metric]);
+  const lineOptionsTeamPlay = useMemo(() => createLineOptionsTeamPlay(metric), [metric]);
+  // Rush rate is a share of plays whatever the metric.
+  const lineOptionsRushRate = useMemo(() => createLineOptionsTeamPlay(), []);
+  const barOptions = useMemo(() => createBarOptions(metric), [metric]);
+  const playerOptions = useMemo(() => createPlayerOptions(metric), [metric]);
   const winProbabilityOptions = useMemo(() => createWinProbabilityOptions(), []);
-  const teamPlayMapOptions = useMemo(() => createPlayMapOptions(teamMinY, teamMaxY), [teamMinY, teamMaxY]);
-  const opponentPlayMapOptions = useMemo(() => createPlayMapOptions(oppMinY, oppMaxY), [oppMinY, oppMaxY]);
+  const teamPlayMapOptions = useMemo(() => createPlayMapOptions(teamMinY, teamMaxY, metric), [teamMinY, teamMaxY, metric]);
+  const opponentPlayMapOptions = useMemo(() => createPlayMapOptions(oppMinY, oppMaxY, metric), [oppMinY, oppMaxY, metric]);
+  // In EPA mode a drive is one bar labeled with its play count, which is
+  // exactly the category bars' layout, so it borrows their options.
   const driveOptions = useMemo(
-    () => createDriveOptions(teamDriveData, opponentDriveData),
-    [teamDriveData, opponentDriveData]
+    () => (metric === 'epa' ? createBarOptions('epa') : createDriveOptions(teamDriveData, opponentDriveData)),
+    [teamDriveData, opponentDriveData, metric]
   );
 
   const filteredPlayers = (players: any[], teamFilter: string) =>
@@ -258,6 +294,8 @@ const ChartsGrid: React.FC<ChartsGridProps> = ({
     if (teamFilter && teamFilter !== 'both') params.set('playerTeam', teamFilter);
     const garbageTime = garbageTimeParamValue(excludeGarbageTime);
     if (garbageTime) params.set(GARBAGE_TIME_PARAM, garbageTime);
+    const metricValue = metricParamValue(metric);
+    if (metricValue) params.set(METRIC_PARAM, metricValue);
     return `https://graphingcollegefootball.com/?${params}`;
   };
 
@@ -300,8 +338,8 @@ const ChartsGrid: React.FC<ChartsGridProps> = ({
       // Win probability is CFBD's model, untouched by the filter.
       definitions:
         garbageNote && chart.id !== 'win-probability'
-          ? [...definitionsFor(chart.id), GARBAGE_TIME_DEFINITION]
-          : definitionsFor(chart.id),
+          ? [...definitionsFor(chart.id, metric), GARBAGE_TIME_DEFINITION]
+          : definitionsFor(chart.id, metric),
     });
 
   const hasWinProbability = Boolean(winProbChartData?.datasets?.length);
@@ -324,22 +362,25 @@ const ChartsGrid: React.FC<ChartsGridProps> = ({
     distance: createTeamVsOpponentBarData('distance'),
   }), [createTeamVsOpponentBarData]);
 
+  // In EPA mode the cards keep their ids (so links and embeds line up) and
+  // say what they show.
+  const epa = metric === 'epa';
   const teamChartSpecs: Omit<ChartEntry, 'node'>[] = [
     { id: 'overall-team-performance', title: 'Overall team performance', data: overallTeamData, options: barOptions, chartType: 'bar' },
-    { id: 'team-lines', title: 'SR and XR by team', data: teamLinesData, options: lineOptionsPlayNumberSRXR, chartType: 'line' },
-    { id: 'team-play-type-lines', title: `SR by play type: ${selectedTeam}`, data: teamPlayTypeLinesData, options: lineOptionsTeamPlay, chartType: 'line' },
-    { id: 'opponent-play-type-lines', title: `SR by play type: ${opponentTeam}`, data: opponentPlayTypeLinesData, options: lineOptionsTeamPlay, chartType: 'line' },
-    { id: 'team-rush-rate', title: `Rush rate: ${selectedTeam}`, data: teamRushRateData, options: lineOptionsTeamPlay, chartType: 'line' },
-    { id: 'opponent-rush-rate', title: `Rush rate: ${opponentTeam}`, data: opponentRushRateData, options: lineOptionsTeamPlay, chartType: 'line' },
-    { id: 'team-play-map', title: `Play map: ${selectedTeam}`, data: teamPlayMapData, options: teamPlayMapOptions, chartType: 'line' },
-    { id: 'opponent-play-map', title: `Play map: ${opponentTeam}`, data: opponentPlayMapData, options: opponentPlayMapOptions, chartType: 'line' },
-    { id: 'team-drive-metrics', title: `SR, XR and play count by drive: ${selectedTeam}`, data: teamDriveChartData, options: driveOptions, chartType: 'bar' },
-    { id: 'opponent-drive-metrics', title: `SR, XR and play count by drive: ${opponentTeam}`, data: opponentDriveChartData, options: driveOptions, chartType: 'bar' },
-    { id: 'play-type-bars', title: 'SR and XR by play type', data: barChartData.playType, options: barOptions, chartType: 'bar' },
-    { id: 'quarter-bars', title: 'SR and XR by quarter', data: barChartData.quarter, options: barOptions, chartType: 'bar' },
-    { id: 'down-bars', title: 'SR and XR by down', data: barChartData.down, options: barOptions, chartType: 'bar' },
-    { id: 'red-zone-bars', title: 'SR and XR by red zone', data: barChartData.redZone, options: barOptions, chartType: 'bar' },
-    { id: 'distance-bars', title: 'SR and XR by distance to go', data: barChartData.distance, options: barOptions, chartType: 'bar' },
+    { id: 'team-lines', title: epa ? 'EPA per play by team' : 'SR and XR by team', data: teamLinesData, options: lineOptionsPlayNumberSRXR, chartType: 'line' },
+    { id: 'team-play-type-lines', title: `${epa ? 'EPA per play' : 'SR'} by play type: ${selectedTeam}`, data: teamPlayTypeLinesData, options: lineOptionsTeamPlay, chartType: 'line' },
+    { id: 'opponent-play-type-lines', title: `${epa ? 'EPA per play' : 'SR'} by play type: ${opponentTeam}`, data: opponentPlayTypeLinesData, options: lineOptionsTeamPlay, chartType: 'line' },
+    { id: 'team-rush-rate', title: `Rush rate: ${selectedTeam}`, data: teamRushRateData, options: lineOptionsRushRate, chartType: 'line' },
+    { id: 'opponent-rush-rate', title: `Rush rate: ${opponentTeam}`, data: opponentRushRateData, options: lineOptionsRushRate, chartType: 'line' },
+    { id: 'team-play-map', title: `${epa ? 'EPA play map' : 'Play map'}: ${selectedTeam}`, data: teamPlayMapData, options: teamPlayMapOptions, chartType: 'line' },
+    { id: 'opponent-play-map', title: `${epa ? 'EPA play map' : 'Play map'}: ${opponentTeam}`, data: opponentPlayMapData, options: opponentPlayMapOptions, chartType: 'line' },
+    { id: 'team-drive-metrics', title: `${epa ? 'EPA per play' : 'SR, XR'} and play count by drive: ${selectedTeam}`, data: teamDriveChartData, options: driveOptions, chartType: 'bar' },
+    { id: 'opponent-drive-metrics', title: `${epa ? 'EPA per play' : 'SR, XR'} and play count by drive: ${opponentTeam}`, data: opponentDriveChartData, options: driveOptions, chartType: 'bar' },
+    { id: 'play-type-bars', title: `${epa ? 'EPA per play' : 'SR and XR'} by play type`, data: barChartData.playType, options: barOptions, chartType: 'bar' },
+    { id: 'quarter-bars', title: `${epa ? 'EPA per play' : 'SR and XR'} by quarter`, data: barChartData.quarter, options: barOptions, chartType: 'bar' },
+    { id: 'down-bars', title: `${epa ? 'EPA per play' : 'SR and XR'} by down`, data: barChartData.down, options: barOptions, chartType: 'bar' },
+    { id: 'red-zone-bars', title: `${epa ? 'EPA per play' : 'SR and XR'} by red zone`, data: barChartData.redZone, options: barOptions, chartType: 'bar' },
+    { id: 'distance-bars', title: `${epa ? 'EPA per play' : 'SR and XR'} by distance to go`, data: barChartData.distance, options: barOptions, chartType: 'bar' },
   ];
 
   const teamCharts: ChartEntry[] = teamChartSpecs.map(chart => ({
@@ -359,7 +400,7 @@ const ChartsGrid: React.FC<ChartsGridProps> = ({
   })[] = [
     {
       id: 'top-rushers',
-      title: 'Top rushers',
+      title: epa ? 'Top rushers by EPA' : 'Top rushers',
       data: createPlayerData(filteredPlayers(allRushers, rushersTeamFilter), 'rush'),
       filterValue: rushersTeamFilter,
       onFilterChange: setRushersTeamFilter,
@@ -368,7 +409,7 @@ const ChartsGrid: React.FC<ChartsGridProps> = ({
     },
     {
       id: 'top-passers',
-      title: 'Top passers',
+      title: epa ? 'Top passers by EPA' : 'Top passers',
       data: createPlayerData(filteredPlayers(allPassers, passersTeamFilter), 'pass'),
       filterValue: passersTeamFilter,
       onFilterChange: setPassersTeamFilter,
@@ -377,7 +418,7 @@ const ChartsGrid: React.FC<ChartsGridProps> = ({
     },
     {
       id: 'top-receivers',
-      title: 'Top receivers',
+      title: epa ? 'Top receivers by EPA' : 'Top receivers',
       data: createPlayerData(filteredPlayers(allReceivers, receiversTeamFilter), 'receive'),
       filterValue: receiversTeamFilter,
       onFilterChange: setReceiversTeamFilter,
@@ -393,21 +434,31 @@ const ChartsGrid: React.FC<ChartsGridProps> = ({
 
   // Each section carries the page's garbage-time switch, beside the charts it
   // changes. One setting: flipping any copy flips them all.
-  const sectionHeading = (text: string) => (
-    <>
-      <h2 className={`rule-section headline text-[22px] text-ink ${onExcludeGarbageTimeChange ? 'mb-3' : 'mb-6'}`}>
-        {text}
-      </h2>
-      {onExcludeGarbageTimeChange && (
-        <GarbageTimeToggle
-          className="mb-6"
-          exclude={excludeGarbageTime}
-          onChange={onExcludeGarbageTimeChange}
-          garbagePlays={garbagePlays}
-        />
-      )}
-    </>
-  );
+  // The team and player sections also carry the SR/EPA switch; the game
+  // charts above them (Game Wave, win probability) don't change with it.
+  const sectionHeading = (text: string, withMetric = false) => {
+    const showMetric = withMetric && Boolean(onMetricChange);
+    const hasControls = Boolean(onExcludeGarbageTimeChange) || showMetric;
+    return (
+      <>
+        <h2 className={`rule-section headline text-[22px] text-ink ${hasControls ? 'mb-3' : 'mb-6'}`}>
+          {text}
+        </h2>
+        {hasControls && (
+          <div className="mb-6 flex flex-wrap items-center gap-x-6 gap-y-3">
+            {showMetric && onMetricChange && <MetricToggle value={metric} onChange={onMetricChange} />}
+            {onExcludeGarbageTimeChange && (
+              <GarbageTimeToggle
+                exclude={excludeGarbageTime}
+                onChange={onExcludeGarbageTimeChange}
+                garbagePlays={garbagePlays}
+              />
+            )}
+          </div>
+        )}
+      </>
+    );
+  };
 
   return (
     <>
@@ -454,7 +505,7 @@ const ChartsGrid: React.FC<ChartsGridProps> = ({
         </section>
 
         <section>
-          {sectionHeading('Team charts')}
+          {sectionHeading('Team charts', true)}
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
             {teamCharts.map(chart => (
               <ChartCard
@@ -472,7 +523,7 @@ const ChartsGrid: React.FC<ChartsGridProps> = ({
         </section>
 
         <section>
-          {sectionHeading('Player charts')}
+          {sectionHeading('Player charts', true)}
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
             {/* Rushers and passers stack beside the full-height receivers chart */}
             <div className="space-y-6">

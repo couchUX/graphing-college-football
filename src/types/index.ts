@@ -15,7 +15,8 @@ export interface PlayData {
   yardsGained: number;
   playType: string;
   playText: string;
-  ppa: number;
+  /** CFBD's per-play EPA; null where it has none (two-point tries, a few odd rows). */
+  ppa: number | null;
   success: boolean;
   explosiveness: boolean;
   extraYards: number;
@@ -44,6 +45,10 @@ export interface PlayData {
   teamCumulativeRushRate: number;
   teamRushCumulativeSR: number;
   teamPassCumulativeSR: number;
+  // Running EPA per play over the plays that carry one (see utils/epa).
+  teamCumulativeEPA: number;
+  teamRushCumulativeEPA: number;
+  teamPassCumulativeEPA: number;
 }
 
 export interface ProcessedMetrics {
@@ -70,6 +75,9 @@ export interface PlayerStats {
   uns_catches?: number; // For receivers: catches that weren't successful
   int?: number; // For passers: interceptions
   total: number;
+  /** Total EPA over the player's plays that carry one, and how many do (game charts only). */
+  epaTotal?: number;
+  epaPlays?: number;
 }
 
 // Season-level types for Team Trends page

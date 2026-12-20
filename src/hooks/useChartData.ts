@@ -13,8 +13,12 @@ import {
   createPlayerData,
   createDriveLines,
   createWinProbabilityData,
-  createAvgExtraYardsLine
+  createAvgExtraYardsLine,
+  createTeamVsOpponentEpaBarData,
+  createAvgEpaLine,
+  createEpaPlayerData
 } from '../utils/chartHelpers';
+import { NCAA_AVERAGE_EPA, epaOf, epaPerPlay, epaPlayCount, type ChartMetric, type EpaChartContext } from '../utils/epa';
 import { NCAA_AVERAGE_SR, RUSH_PASS_SPLIT } from '../utils/chartConfig';
 import { formatDownDistance } from '../utils/downDistance';
 import { withGarbageTimeHeld } from '../utils/metrics';
@@ -36,7 +40,7 @@ const GARBAGE_TIME_SEGMENT = { borderColor: garbageTimeSegmentColor };
 /** Drive connectors for garbage-time plays on the play maps. */
 const GARBAGE_TIME_DRIVE_COLORS = { success: GARBAGE_TIME_STROKE };
 
-export const useChartData = (plays: PlayData[], team: string, selectedTeamColor: string = 'default', selectedOpponentColor: string = 'default', realWinProbabilityData: any[] = [], rawApiData: any[] = [], excludeGarbageTime: boolean = false) => {
+export const useChartData = (plays: PlayData[], team: string, selectedTeamColor: string = 'default', selectedOpponentColor: string = 'default', realWinProbabilityData: any[] = [], rawApiData: any[] = [], excludeGarbageTime: boolean = false, metric: ChartMetric = 'sr') => {
   return useMemo(() => {
     // Get opponent team
     const opponentTeam = plays.find(p => p.offense !== team && p.defense !== team)?.offense ||
@@ -585,6 +589,243 @@ export const useChartData = (plays: PlayData[], team: string, selectedTeamColor:
       return b.total - a.total;
     });
 
+    // EPA mode: the same charts, in EPA per play. XR drops out (EPA already
+    // pays for big plays) and points are filled when the play gained expected
+    // points, hollow when it lost them. Everything else above stays as it is.
+    const epa = (() => {
+      if (metric !== 'epa') return null;
+
+      const epaFill = (play: PlayData, colors: ReturnType<typeof getDisplayTeamColors>) => {
+        const value = epaOf(play);
+        return fillFor(play, value !== null && value > 0 ? colors.success : 'rgba(255,255,255,0.9)');
+      };
+      const isPassPlay = (play: PlayData) => {
+        const t = play.playType?.toLowerCase() || '';
+        return t.includes('pass') || t.includes('sack') || t.includes('interception');
+      };
+
+      const overall = {
+        labels: [team, opponentTeam],
+        datasets: [
+          {
+            label: 'EPA per play',
+            data: [epaPerPlay(teamCounted), epaPerPlay(opponentCounted)],
+            backgroundColor: [teamColors.success, opponentColors.success],
+            datalabels: {
+              display: true,
+              formatter: (_value: number, context: EpaChartContext) =>
+                context.dataIndex === 0 ? epaPlayCount(teamCounted) : epaPlayCount(opponentCounted),
+            },
+          },
+          {
+            type: 'line' as const,
+            data: [NCAA_AVERAGE_EPA, NCAA_AVERAGE_EPA],
+            label: 'NCAA Avg EPA',
+            borderColor: '#757575',
+            borderWidth: 2,
+            borderDash: [3, 3],
+            pointRadius: 0,
+            datalabels: { display: false },
+          },
+          {
+            type: 'line' as const,
+            data: [null, null],
+            label: '# Plays',
+            backgroundColor: 'rgba(0, 0, 0, 0)',
+            borderColor: 'rgba(0, 0, 0, 0)',
+            borderWidth: 0,
+            pointRadius: 0,
+            showLine: false,
+            fill: false,
+            datalabels: { display: false },
+          },
+        ],
+      };
+
+      const lines = {
+        datasets: [
+          createReferenceArea(maxPlayNumber, NCAA_AVERAGE_EPA, 'NCAA Avg EPA'),
+          {
+            data: teamLinePlays.map(play => point(play, play.playNumber, play.teamCumulativeEPA)),
+            label: `${team} EPA/play`,
+            borderColor: teamColors.success,
+            borderWidth: 2.2,
+            fill: false,
+            ...segment,
+          },
+          {
+            data: opponentLinePlays.map(play => point(play, play.playNumber, play.teamCumulativeEPA)),
+            label: `${opponentTeam} EPA/play`,
+            borderColor: opponentColors.success,
+            borderWidth: 2.2,
+            borderDash: [4, 4],
+            fill: false,
+            ...segment,
+          },
+          createQuarterGridlines(plays, maxPlayNumber, -1, 1),
+        ],
+      };
+
+      const playTypeLines = (
+        side: string,
+        sidePlays: PlayData[],
+        sideLinePlays: PlayData[],
+        colors: ReturnType<typeof getDisplayTeamColors>,
+        maxX: number
+      ) => ({
+        datasets: [
+          createReferenceArea(maxX, NCAA_AVERAGE_EPA, 'NCAA Avg EPA'),
+          {
+            data: sideLinePlays.map(play => point(play, play.teamPlayNumber, play.teamRushCumulativeEPA)),
+            label: `${side} Rush EPA/play`,
+            borderColor: colors.explosive,
+            backgroundColor: sideLinePlays.map(play =>
+              isRushPlayType(play.playType) ? epaFill(play, colors) : 'rgba(255,255,255,0.9)'
+            ),
+            borderWidth: 2,
+            pointStyle: 'circle',
+            pointRadius: sideLinePlays.map(play => (isRushPlayType(play.playType) ? 4 : 0)),
+            pointBorderWidth: 1,
+            pointBorderColor: borderFor(sideLinePlays, colors.explosive),
+            showLine: true,
+            ...segment,
+          },
+          {
+            data: sideLinePlays.map(play => point(play, play.teamPlayNumber, play.teamPassCumulativeEPA)),
+            label: `${side} Pass EPA/play`,
+            borderColor: colors.explosive,
+            backgroundColor: sideLinePlays.map(play =>
+              isPassPlay(play) ? epaFill(play, colors) : 'rgba(255,255,255,0.9)'
+            ),
+            borderWidth: 2,
+            pointStyle: 'triangle',
+            pointRadius: sideLinePlays.map(play => (isPassPlay(play) ? 6 : 0)),
+            pointBorderWidth: 1,
+            pointBorderColor: borderFor(sideLinePlays, colors.explosive),
+            borderDash: [4, 4],
+            showLine: true,
+            ...segment,
+          },
+          createTeamQuarterGridlines(sidePlays, maxX, -1, 1),
+        ],
+      });
+
+      // Play maps: each play at its EPA rather than its yards. The axis fits
+      // the game but always shows at least -3 to +3.
+      const epaBounds = (sidePlays: PlayData[]) => {
+        const values = sidePlays.map(epaOf).filter((v): v is number => v !== null);
+        return {
+          min: Math.floor(Math.min(...values, -3)),
+          max: Math.ceil(Math.max(...values, 3)),
+        };
+      };
+      const epaDriveLines = (sidePlays: PlayData[], colors: ReturnType<typeof getDisplayTeamColors>) =>
+        excludeGarbageTime
+          ? [
+              ...createDriveLines(sidePlays.filter(p => !p.garbageTime), colors, epaOf),
+              ...createDriveLines(sidePlays.filter(p => p.garbageTime), GARBAGE_TIME_DRIVE_COLORS, epaOf),
+            ]
+          : createDriveLines(sidePlays, colors, epaOf);
+      const playMap = (
+        side: string,
+        sidePlays: PlayData[],
+        sideCounted: PlayData[],
+        colors: ReturnType<typeof getDisplayTeamColors>,
+        bounds: { min: number; max: number }
+      ) => {
+        const withEpa = sidePlays.filter(play => epaOf(play) !== null);
+        const rushes = withEpa.filter(play => isRushPlayType(play.playType));
+        const passes = withEpa.filter(isPassPlay);
+        return {
+          datasets: [
+            createBelowZeroArea(maxPlayNumber, bounds.min),
+            ...epaDriveLines(sidePlays, colors),
+            {
+              label: `${side} Rush EPA`,
+              data: rushes.map(play => point(play, play.playNumber, epaOf(play) as number)),
+              backgroundColor: rushes.map(play => epaFill(play, colors)),
+              pointStyle: 'circle',
+              pointRadius: 4,
+              pointBorderWidth: 1,
+              pointBorderColor: borderFor(rushes, colors.explosive),
+              showLine: false,
+              order: 2,
+            },
+            {
+              label: `${side} Pass EPA`,
+              data: passes.map(play => point(play, play.playNumber, epaOf(play) as number)),
+              backgroundColor: passes.map(play => epaFill(play, colors)),
+              pointStyle: 'triangle',
+              pointRadius: 5.5,
+              pointBorderWidth: 1,
+              pointBorderColor: borderFor(passes, colors.explosive),
+              showLine: false,
+              order: 2,
+            },
+            createAvgEpaLine(sideCounted, colors),
+            createQuarterGridlines(plays, maxPlayNumber, bounds.min, bounds.max),
+          ],
+        };
+      };
+      const teamBounds = epaBounds(teamPlays);
+      const opponentBounds = epaBounds(opponentPlays);
+
+      const driveRows = (groups: Record<number, PlayData[]>) =>
+        Object.entries(groups).map(([driveNum, drivePlays]) => ({
+          label: `Drive ${driveNum}`,
+          count: drivePlays.length,
+          epa: epaPerPlay(drivePlays),
+        }));
+      // One EPA bar per drive, labeled with its play count like the category
+      // bars. (The SR chart's separate gray count bars sit on their own axis,
+      // which only lines up while every bar starts at the bottom.)
+      const driveChart = (side: string, rows: ReturnType<typeof driveRows>, colors: ReturnType<typeof getDisplayTeamColors>) => {
+        const counts = rows.map(d => d.count);
+        return {
+          labels: rows.map(d => d.label),
+          datasets: [
+            {
+              label: `${side} EPA/play`,
+              data: rows.map(d => d.epa),
+              backgroundColor: colors.success,
+              yAxisID: 'y',
+              datalabels: {
+                display: true,
+                formatter: (_value: number, context: EpaChartContext) => counts[context.dataIndex],
+              },
+            },
+            {
+              type: 'line' as const,
+              data: rows.map(() => null),
+              label: '# Plays',
+              backgroundColor: 'rgba(0, 0, 0, 0)',
+              borderColor: 'rgba(0, 0, 0, 0)',
+              borderWidth: 0,
+              pointRadius: 0,
+              showLine: false,
+              fill: false,
+              datalabels: { display: false },
+            },
+          ],
+        };
+      };
+
+      return {
+        overallTeamData: overall,
+        teamLinesData: lines,
+        teamPlayTypeLinesData: playTypeLines(team, teamPlays, teamLinePlays, teamColors, maxTeamPlayNumber),
+        opponentPlayTypeLinesData: playTypeLines(opponentTeam, opponentPlays, opponentLinePlays, opponentColors, maxOpponentPlayNumber),
+        teamPlayMapData: playMap(team, teamPlays, teamCounted, teamColors, teamBounds),
+        opponentPlayMapData: playMap(opponentTeam, opponentPlays, opponentCounted, opponentColors, opponentBounds),
+        teamMinY: teamBounds.min,
+        teamMaxY: teamBounds.max,
+        oppMinY: opponentBounds.min,
+        oppMaxY: opponentBounds.max,
+        teamDriveChartData: driveChart(team, driveRows(teamDriveGroups), teamColors),
+        opponentDriveChartData: driveChart(opponentTeam, driveRows(opponentDriveGroups), opponentColors),
+      };
+    })();
+
     return {
       team,
       opponentTeam,
@@ -593,7 +834,7 @@ export const useChartData = (plays: PlayData[], team: string, selectedTeamColor:
       teamPlays,
       opponentPlays,
       
-      // Chart data
+      // Chart data (rush rate has no EPA version; the rest swap in EPA mode)
       overallTeamData,
       teamLinesData,
       teamPlayTypeLinesData,
@@ -604,12 +845,14 @@ export const useChartData = (plays: PlayData[], team: string, selectedTeamColor:
       opponentPlayMapData,
       teamDriveChartData,
       opponentDriveChartData,
-      
+
       // Y-axis bounds for play maps
       teamMinY,
       teamMaxY,
       oppMinY,
       oppMaxY,
+
+      ...(epa ?? {}),
       
       // Drive data for options
       teamDriveData,
@@ -622,10 +865,13 @@ export const useChartData = (plays: PlayData[], team: string, selectedTeamColor:
       
       // Helper function for bar charts
       createTeamVsOpponentBarData: (category: 'quarter' | 'down' | 'playType' | 'redZone' | 'distance') =>
-        createTeamVsOpponentBarData(category, teamCounted, opponentCounted, team, opponentTeam, teamColors, opponentColors),
-      
+        metric === 'epa'
+          ? createTeamVsOpponentEpaBarData(category, teamCounted, opponentCounted, team, opponentTeam, teamColors, opponentColors)
+          : createTeamVsOpponentBarData(category, teamCounted, opponentCounted, team, opponentTeam, teamColors, opponentColors),
+
       // Enhanced player data creator
-      createPlayerData,
+      createPlayerData: (players: Parameters<typeof createPlayerData>[0], playType: string) =>
+        metric === 'epa' ? createEpaPlayerData(players) : createPlayerData(players, playType),
 
       // Win probability data using real API data
       winProbabilityData: createWinProbabilityData(
@@ -637,5 +883,5 @@ export const useChartData = (plays: PlayData[], team: string, selectedTeamColor:
         rawApiData // Pass raw API data with playId and quarter info for quarter gridlines
       )
     };
-  }, [plays, team, selectedTeamColor, selectedOpponentColor, realWinProbabilityData, rawApiData, excludeGarbageTime]);
+  }, [plays, team, selectedTeamColor, selectedOpponentColor, realWinProbabilityData, rawApiData, excludeGarbageTime, metric]);
 };
