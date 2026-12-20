@@ -42,6 +42,7 @@ await build({
       entry: {
         garbageTime: resolve(root, 'src/utils/garbageTime.ts'),
         metrics: resolve(root, 'src/utils/metrics.ts'),
+        gameWave: resolve(root, 'src/utils/gameWave.ts'),
       },
       formats: ['es'],
     },
@@ -57,6 +58,7 @@ const {
   garbageTimeParamValue,
 } = await load('garbageTime');
 const { processPlayData, withGarbageTimeHeld } = await load('metrics');
+const { toWaveEvents, extractFumbles } = await load('gameWave');
 
 let failures = 0;
 const check = (label, actual, expected) => {
@@ -288,6 +290,63 @@ check('param junk falls back', readExcludeGarbageTime(new URLSearchParams('garba
 check('default writes nothing', garbageTimeParamValue(true), null);
 check('include writes include', garbageTimeParamValue(false), 'include');
 
+// Runs, passes and sacks that end in a fumble. CFBD types the row by the
+// fumble ("Fumble Recovery (Opponent)" / "(Own)") with the snap only in the
+// text; those count as plays of the type they stand for, a lost one as a
+// failed, non-explosive play. Fumbled kicks and return-TD rows stay out.
+{
+  const row = (id, type, text, { down = 1, distance = 10, yards = 4 } = {}) => ({
+    id: String(id),
+    game_id: 9,
+    drive_number: 1,
+    play_number: id,
+    offense: 'A',
+    defense: 'B',
+    offense_score: 0,
+    defense_score: 0,
+    period: 1,
+    clock: { minutes: 10, seconds: 0 },
+    down,
+    distance,
+    yards_gained: yards,
+    play_type: type,
+    play_text: text,
+  });
+  const raw = [
+    row(1, 'Fumble Recovery (Opponent)', 'J.Back run for 16 yds to the B 40 J.Back fumbled, recovered by B K.Safety', { yards: 16 }),
+    row(2, 'Fumble Recovery (Own)', 'Q.Back pass complete to W.Out for 7 yds W.Out fumbled, recovered by A T.End', { yards: 7 }),
+    row(3, 'Fumble Recovery (Own)', 'Q.Back sacked by D.End for a loss of 6 yards Q.Back fumbled, recovered by A O.Line', { yards: -6 }),
+    row(4, 'Fumble Recovery (Opponent)', 'Q.Back pass incomplete to W.Out W.Out fumbled, recovered by B C.Back', { yards: 0 }),
+    row(5, 'Fumble Recovery (Opponent)', 'P.Kicker punt for 40 yds, R.Return fumbled, recovered by A G.Gunner', { yards: 0 }),
+    row(6, 'Fumble Return Touchdown', 'K.Safety 41 Yd Fumble Return (P.Kicker Kick)', { yards: 41 }),
+  ];
+  const byId = Object.fromEntries(processPlayData(raw).map(p => [p.id, p]));
+
+  check('fumble: lost run is a Rush', byId['1']?.playType, 'Rush');
+  check('fumble: lost run fails despite 16 yds', byId['1']?.success, false);
+  check('fumble: lost run is not explosive', byId['1']?.explosiveness, false);
+  check('fumble: lost run is marked lost', byId['1']?.fumbleLost, true);
+  check('fumble: recovered catch is a Pass Reception', byId['2']?.playType, 'Pass Reception');
+  check('fumble: recovered catch scored on yards (7 of 10 on 1st)', byId['2']?.success, true);
+  check('fumble: recovered catch is not marked lost', byId['2']?.fumbleLost, undefined);
+  check('fumble: sack is a Sack', byId['3']?.playType, 'Sack');
+  check('fumble: incompletion is a Pass Incompletion', byId['4']?.playType, 'Pass Incompletion');
+  check('fumble: fumbled punt stays out', byId['5'], undefined);
+  check('fumble: return-TD row stays out', byId['6'], undefined);
+
+  // Game Wave: the lost run is one dot, a fumble, not a failed run plus an f.
+  const plays = Object.values(byId);
+  const events = toWaveEvents(plays, 'A', [], extractFumbles(raw));
+  check('wave: one f for the lost run', events.filter(e => e.playText.includes('J.Back')).length, 1);
+  check('wave: the lost run is drawn as a fumble', events.find(e => e.playText.includes('J.Back'))?.outcome, 'fumble');
+  check('wave: raw-only fumbles still drawn', events.filter(e => e.playText === 'Fumble lost').length, 2);
+
+  // A raw fumble that shares an id with some other play is still drawn.
+  const shared = [row(20, 'Rush', 'J.Back run for 3 yds'), { ...row(21, 'Fumble Recovery (Opponent)', 'P.Kicker punt for 40 yds, R.Return fumbled, recovered by A G.Gunner'), id: '20' }];
+  const sharedEvents = toWaveEvents(processPlayData(shared), 'A', [], extractFumbles(shared));
+  check('wave: shared-id fumbled punt still drawn', sharedEvents.filter(e => e.outcome === 'fumble').length, 1);
+}
+
 const offlineFailures = failures;
 console.log(offlineFailures ? `Offline cases: ${offlineFailures} failed` : 'Offline cases: all passed');
 
@@ -303,15 +362,22 @@ console.log(offlineFailures ? `Offline cases: ${offlineFailures} failed` : 'Offl
  * what the app shows beside the toggle and is what's asserted: the row count
  * includes timeouts and End of Game rows, which CFBD can add after a game. The
  * 2026 LSU feed carries an End of Game row the spec's 21 predates, so it now
- * tags 22 rows; every rate still matches.
+ * tags 22 rows.
+ *
+ * The rush/pass counts and SR columns have moved off the spec once, on
+ * purpose: runs, passes and sacks that end in a fumble (CFBD's "Fumble
+ * Recovery" rows) used to be dropped, and now count, a lost one as a failed
+ * play. Spec values before that change, where they differ: Mississippi State
+ * 73 plays, Bama 33.9; Missouri 65, opp 43.7 → 35.3; LSU opp 46.3 → 45.8;
+ * Florida State Bama 28.8 → 27.8; Ole Miss 41.8/46.8.
  */
 const TABLE = [
-  [2022, 'Mississippi State', 30, 6, 73, 98, 33.9, 35.7, 34.5, 29.2],
-  [2020, 'Missouri', 38, 19, 65, 82, 42.6, 50.0, 43.7, 35.3],
-  [2026, 'LSU', 31, 13, 16, 21, 40.4, 45.5, 46.3, 45.8],
+  [2022, 'Mississippi State', 30, 6, 75, 98, 32.8, 35.7, 34.5, 29.2],
+  [2020, 'Missouri', 38, 19, 66, 82, 42.6, 50.0, 42.5, 34.3],
+  [2026, 'LSU', 31, 13, 16, 21, 40.4, 45.5, 46.9, 46.6],
   [2021, 'Georgia', 41, 24, 16, 19, 47.1, 47.8, 48.7, 47.6],
-  [2017, 'Florida State', 24, 7, 11, 16, 28.8, 27.8, 38.3, 37.0],
-  [2022, 'Ole Miss', 30, 24, 0, 0, 41.8, 41.8, 46.8, 46.8],
+  [2017, 'Florida State', 24, 7, 11, 16, 28.3, 27.3, 38.3, 37.0],
+  [2022, 'Ole Miss', 30, 24, 0, 0, 41.2, 41.2, 46.3, 46.3],
   [2024, 'Vanderbilt', 35, 40, 0, 0, 55.6, 55.6, 41.9, 41.9],
 ];
 const TEAM = 'Alabama';

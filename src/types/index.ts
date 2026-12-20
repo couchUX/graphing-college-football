@@ -18,6 +18,8 @@ export interface PlayData {
   ppa: number;
   success: boolean;
   explosiveness: boolean;
+  /** A run, pass or sack that ended in a fumble the defense recovered. */
+  fumbleLost?: boolean;
   extraYards: number;
   quarter: number;
   clock: {

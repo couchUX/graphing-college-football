@@ -292,6 +292,28 @@ const extractPlayerNames = (playText: string, playType: string): { rusher?: stri
   return result;
 };
 
+// CFBD types a run, pass or sack that ends in a fumble by the fumble, not the
+// play: "Fumble Recovery (Opponent)" / "Fumble Recovery (Own)", with the
+// snap itself only in the text ("X run for 5 yds ... X fumbled, recovered by
+// ..."). Those are real scrimmage plays, and a lost one is a turnover, so the
+// rush/pass filter has to read them by their text. Returns the play type the
+// row stands for, or null for anything else (a "Fumble Return Touchdown" row,
+// say, whose text is only the defense's return). Reads the row; never changes
+// it, since garbage-time tags are keyed on the row objects.
+const fumbledScrimmageType = (play: ApiPlayData): { playType: string; lost: boolean } | null => {
+  const rawType = (play.play_type || play.playType || '').toLowerCase();
+  if (!rawType.startsWith('fumble recovery')) return null;
+  const text = stripTimestamp(play.play_text || play.playText || '').toLowerCase();
+  // A fumbled punt or kickoff return lands in the same play type.
+  if (/\b(punt|kickoff|kicks?)\b/.test(text)) return null;
+  const lost = rawType.includes('opponent');
+  if (/\bsacked\b/.test(text)) return { playType: 'Sack', lost };
+  if (/\bpass incomplete\b/.test(text)) return { playType: 'Pass Incompletion', lost };
+  if (/\bpass\b/.test(text)) return { playType: 'Pass Reception', lost };
+  if (/\b(run|rush)\b/.test(text)) return { playType: 'Rush', lost };
+  return null;
+};
+
 export const processPlayData = (apiPlays: ApiPlayData[]): PlayData[] => {
   // Garbage time first, while every play is still here: the running score it
   // keeps needs the kickoffs, field goals and extra points the filter below
@@ -304,6 +326,7 @@ export const processPlayData = (apiPlays: ApiPlayData[]): PlayData[] => {
 
   // Filter to only rush, pass, and two-point conversion plays (including sacks and interceptions) AFTER sorting
   const rushPassPlays = sortedPlays.filter(play => {
+    if (fumbledScrimmageType(play)) return true;
     const playType = play.play_type || play.playType || '';
     const lowerPlayType = playType.toLowerCase();
     const isIncluded = lowerPlayType.includes('rush') ||
@@ -327,7 +350,8 @@ export const processPlayData = (apiPlays: ApiPlayData[]): PlayData[] => {
   // Process each rush/pass play and add cumulative calculations
   // The playNumber is now assigned sequentially to the filtered plays in chronological order
   const processedPlays = rushPassPlays.map((play, index) => {
-    const playType = play.play_type || play.playType || '';
+    const fumbled = fumbledScrimmageType(play);
+    const playType = fumbled?.playType ?? (play.play_type || play.playType || '');
     const rawPlayText = play.play_text || play.playText || '';
     // Strip timestamp from play text for cleaner display and processing
     const playText = stripTimestamp(rawPlayText);
@@ -339,8 +363,10 @@ export const processPlayData = (apiPlays: ApiPlayData[]): PlayData[] => {
       yardsGained = 0;
     }
 
-    const success = calculateSuccess(play.down, play.distance, yardsGained, playType, playText);
-    const explosiveness = calculateExplosiveness(yardsGained);
+    // A fumble the defense recovers is a turnover: never a success, never
+    // explosive, however far the ball went before it came out.
+    const success = !fumbled?.lost && calculateSuccess(play.down, play.distance, yardsGained, playType, playText);
+    const explosiveness = !fumbled?.lost && calculateExplosiveness(yardsGained);
     const extraYards = calculateExtraYards(play.down, play.distance, yardsGained);
 
     // Extract player names (using cleaned playText)
@@ -374,6 +400,7 @@ export const processPlayData = (apiPlays: ApiPlayData[]): PlayData[] => {
       ppa: play.ppa || 0,
       success,
       explosiveness,
+      ...(fumbled?.lost ? { fumbleLost: true } : {}),
       extraYards,
       quarter: (() => {
         const rawQuarter = play.quarter || play.period || 0;

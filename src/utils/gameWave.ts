@@ -8,6 +8,8 @@ export interface ScoringEvent {
   quarter: number;
   minutes: number;
   seconds: number;
+  /** The raw feed row's id, where it has one. */
+  id?: string;
   /** Kicked or lost in garbage time (see findGarbageTimePlays). */
   garbageTime?: boolean;
 }
@@ -129,14 +131,23 @@ export const toWaveEvents = (
     return event;
   };
 
+  // A run, pass or sack that ended in a lost fumble is one of the plays now
+  // (see processPlayData), so it's drawn there, as a fumble, and the raw
+  // feed's copy of the same row is skipped below.
+  // Matched on lost-fumble plays only: CFBD feeds can reuse an id across
+  // rows, and a fumbled punt must not vanish because a rush shares its id.
+  const lostFumbleIds = new Set(plays.filter(play => play.fumbleLost).map(play => String(play.id)));
+
   for (const play of plays) {
-    const marker = playMarker(play.playText, play.playType, scoreChanges.get(String(play.id)));
+    const marker = play.fumbleLost
+      ? { label: 'f', isScore: false }
+      : playMarker(play.playText, play.playType, scoreChanges.get(String(play.id)));
     events.push(flag({
       side: play.offense === topTeam ? 'top' : 'bottom',
       quarter: play.quarter,
       minutes: play.clock?.minutes ?? 0,
       seconds: play.clock?.seconds ?? 0,
-      outcome: outcomeOf(play),
+      outcome: play.fumbleLost ? 'fumble' : outcomeOf(play),
       label: marker.label,
       isScore: marker.isScore,
       playText: play.playText,
@@ -163,6 +174,7 @@ export const toWaveEvents = (
   }
 
   for (const fumble of fumbles) {
+    if (fumble.id !== undefined && lostFumbleIds.has(fumble.id)) continue;
     events.push(flag({
       side: fumble.team === topTeam ? 'top' : 'bottom',
       quarter: fumble.quarter,
@@ -221,9 +233,10 @@ export const extractFieldGoals = (rawPlays: RawPlayLike[] = [], garbageTimePlays
 
 // Lost fumbles (a turnover charged to the offense). CFBD classifies these with a
 // dedicated play_type — "Fumble Recovery (Opponent)" or "Fumble Return
-// Touchdown" — so they're filtered out of the rush/pass plays and, like field
-// goals, are pulled from the raw feed instead. A "Fumble Recovery (Own)" is not
-// a turnover and is intentionally excluded.
+// Touchdown". A fumbled run, pass or sack is one of the rush/pass plays (see
+// processPlayData), and toWaveEvents drops its copy here by id; the rest (a
+// fumbled return, a "Fumble Return Touchdown" row) are drawn from this list.
+// A "Fumble Recovery (Own)" is not a turnover and is intentionally excluded.
 export const extractFumbles = (rawPlays: RawPlayLike[] = [], garbageTimePlays?: Set<RawPlayLike>): ScoringEvent[] => {
   const events: ScoringEvent[] = [];
   for (const play of rawPlays) {
@@ -231,6 +244,7 @@ export const extractFumbles = (rawPlays: RawPlayLike[] = [], garbageTimePlays?: 
     const isLost = type.includes('fumble') && (type.includes('opponent') || type.includes('return'));
     if (!isLost || !play.offense) continue;
     events.push({
+      ...(play.id !== undefined ? { id: String(play.id) } : {}),
       team: play.offense,
       quarter: play.quarter ?? play.period ?? 1,
       minutes: play.clock?.minutes ?? 0,
