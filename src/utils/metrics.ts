@@ -401,6 +401,7 @@ export const processPlayData = (apiPlays: ApiPlayData[]): PlayData[] => {
       ppa: typeof play.ppa === 'number' ? play.ppa : null,
       success,
       explosiveness,
+      ...(fumbled?.lost ? { fumbleLost: true } : {}),
       extraYards,
       quarter: (() => {
         const rawQuarter = play.quarter || play.period || 0;
