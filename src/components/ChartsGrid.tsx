@@ -93,7 +93,7 @@ const definitionsFor = (chartId: string, metric: ChartMetric = 'sr'): string[] =
       return [EPA_DEFINITION, '<strong># Plays:</strong> Numbers shown in bars represent total play counts'];
     }
     if (chartId.includes('drive-metrics')) {
-      return [EPA_DEFINITION, '<strong>Play counts:</strong> Gray bars show number of plays in each drive'];
+      return [EPA_DEFINITION, '<strong>Play counts:</strong> Labels on the EPA bars show the number of plays in each drive'];
     }
     return [EPA_DEFINITION, '<strong>Lines:</strong> Running EPA per play; the gray band marks the 0.13 FBS average'];
   }

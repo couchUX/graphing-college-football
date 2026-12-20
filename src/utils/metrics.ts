@@ -584,8 +584,23 @@ export const calculatePlayerStats = (plays: PlayData[], playType: 'rush' | 'pass
     return acc;
   }, {} as Record<string, PlayData[]>);
 
+  // EPA charges a sack to the passer, but sacks carry no passer name (the SR
+  // passer chart leaves them out on purpose), so they're grouped here by the
+  // name in front of "sacked" and only added to the passers' EPA totals.
+  const sacksByPasser: Record<string, PlayData[]> = {};
+  if (playType === 'pass') {
+    plays.forEach(play => {
+      if (!play.playType?.toLowerCase().includes('sack')) return;
+      const match = stripTimestamp(play.playText || '').match(/^([A-Za-z\s.',-]{2,40}?)\s+sacked\b/i);
+      const name = match ? cleanPlayerName(match[1]) : '';
+      if (!name) return;
+      (sacksByPasser[name] ??= []).push(play);
+    });
+  }
+
   return Object.entries(playerGroups)
     .map(([name, playerPlays]) => {
+      const epaPlays = [...playerPlays, ...(sacksByPasser[name] ?? [])];
       const explosive = playerPlays.filter(play => play.explosiveness).length;
       const successful = playerPlays.filter(play => play.success && !play.explosiveness).length;
       
@@ -645,8 +660,8 @@ export const calculatePlayerStats = (plays: PlayData[], playType: 'rush' | 'pass
         uns_catches,
         int,
         total: playerPlays.length,
-        epaTotal: playerPlays.reduce((sum, play) => sum + (epaOf(play) ?? 0), 0),
-        epaPlays: epaPlayCount(playerPlays),
+        epaTotal: epaPlays.reduce((sum, play) => sum + (epaOf(play) ?? 0), 0),
+        epaPlays: epaPlayCount(epaPlays),
       };
     })
     .filter(player => player.total >= 1) // Show players with 1+ plays (was 2+)
