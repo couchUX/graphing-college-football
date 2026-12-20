@@ -134,7 +134,9 @@ export const toWaveEvents = (
   // A run, pass or sack that ended in a lost fumble is one of the plays now
   // (see processPlayData), so it's drawn there, as a fumble, and the raw
   // feed's copy of the same row is skipped below.
-  const playIds = new Set(plays.map(play => String(play.id)));
+  // Matched on lost-fumble plays only: CFBD feeds can reuse an id across
+  // rows, and a fumbled punt must not vanish because a rush shares its id.
+  const lostFumbleIds = new Set(plays.filter(play => play.fumbleLost).map(play => String(play.id)));
 
   for (const play of plays) {
     const marker = play.fumbleLost
@@ -172,7 +174,7 @@ export const toWaveEvents = (
   }
 
   for (const fumble of fumbles) {
-    if (fumble.id !== undefined && playIds.has(fumble.id)) continue;
+    if (fumble.id !== undefined && lostFumbleIds.has(fumble.id)) continue;
     events.push(flag({
       side: fumble.team === topTeam ? 'top' : 'bottom',
       quarter: fumble.quarter,

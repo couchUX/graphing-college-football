@@ -340,6 +340,11 @@ check('include writes include', garbageTimeParamValue(false), 'include');
   check('wave: one f for the lost run', events.filter(e => e.playText.includes('J.Back')).length, 1);
   check('wave: the lost run is drawn as a fumble', events.find(e => e.playText.includes('J.Back'))?.outcome, 'fumble');
   check('wave: raw-only fumbles still drawn', events.filter(e => e.playText === 'Fumble lost').length, 2);
+
+  // A raw fumble that shares an id with some other play is still drawn.
+  const shared = [row(20, 'Rush', 'J.Back run for 3 yds'), { ...row(21, 'Fumble Recovery (Opponent)', 'P.Kicker punt for 40 yds, R.Return fumbled, recovered by A G.Gunner'), id: '20' }];
+  const sharedEvents = toWaveEvents(processPlayData(shared), 'A', [], extractFumbles(shared));
+  check('wave: shared-id fumbled punt still drawn', sharedEvents.filter(e => e.outcome === 'fumble').length, 1);
 }
 
 const offlineFailures = failures;
