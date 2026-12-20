@@ -1,6 +1,7 @@
 import { PlayData } from '../types';
 import { NCAA_AVERAGE_SR } from './chartConfig';
 import { formatDownDistance } from './downDistance';
+import { NCAA_AVERAGE_EPA, epaOf, epaPerPlay, epaPlayCount, type EpaChartContext, type EpaPlayerRow, type EpaSideColors } from './epa';
 
 // Helper function to format quarter labels (Q1-Q4, OT for all overtime)
 export const formatQuarterLabel = (quarter: number): string => {
@@ -76,7 +77,9 @@ export const groupByCategory = (playsArray: PlayData[], category: 'quarter' | 'd
     label,
     count: groupPlays.length,
     sr: groupPlays.length > 0 ? groupPlays.filter(p => p.success).length / groupPlays.length : 0,
-    xr: groupPlays.length > 0 ? groupPlays.filter(p => p.explosiveness).length / groupPlays.length : 0
+    xr: groupPlays.length > 0 ? groupPlays.filter(p => p.explosiveness).length / groupPlays.length : 0,
+    epa: epaPerPlay(groupPlays),
+    epaCount: epaPlayCount(groupPlays),
   }));
 
   // Sort quarters in the correct order: Q1, Q2, Q3, Q4, OT
@@ -454,7 +457,13 @@ export const createMultiTeamBarData = (
 };
 
 // Helper function to create drive connection lines for play maps - following reference implementation exactly
-export const createDriveLines = (plays: PlayData[], teamColors: any) => {
+export const createDriveLines = (
+  plays: PlayData[],
+  teamColors: any,
+  // What each play sits at: yards gained, or its EPA on an EPA play map.
+  // Plays it returns null for are left off the line.
+  valueOf: (play: PlayData) => number | null = play => play.yardsGained
+) => {
   // Group plays by drive number (matching reference: driveGroups[play.drive])
   const driveGroups: { [key: number]: PlayData[] } = {};
   plays.forEach(play => {
@@ -493,7 +502,10 @@ export const createDriveLines = (plays: PlayData[], teamColors: any) => {
     const lineColor = adjustOpacity(teamColors.success, 0.5);
     return {
       label: `Drive ${drive}`,
-      data: drivePlays.map(play => ({ x: play.playNumber, y: play.yardsGained })),
+      data: drivePlays.flatMap(play => {
+        const y = valueOf(play);
+        return y === null ? [] : [{ x: play.playNumber, y }];
+      }),
       borderColor: lineColor,
       borderWidth: 2,
       fill: false,
@@ -931,3 +943,127 @@ export const createAvgExtraYardsLine = (plays: PlayData[], teamColors: any) => {
     }
   };
 };
+/**
+ * EPA per play by category, one bar per team, with the same play-count labels,
+ * FBS reference line and "# Plays" legend entry as the SR/XR version. Counts
+ * are plays with an EPA value, the ones the bar averages.
+ */
+export const createTeamVsOpponentEpaBarData = (
+  category: 'quarter' | 'down' | 'playType' | 'redZone' | 'distance',
+  teamPlays: PlayData[],
+  opponentPlays: PlayData[],
+  team: string,
+  opponentTeam: string,
+  teamColors: EpaSideColors,
+  opponentColors: EpaSideColors
+) => {
+  const teamData = groupByCategory(teamPlays, category);
+  const opponentData = groupByCategory(opponentPlays, category);
+  const allLabels = Array.from(new Set([...teamData.map(d => d.label), ...opponentData.map(d => d.label)]));
+  sortCategoryLabels(allLabels, category);
+
+  const pick = (data: typeof teamData, field: 'epa' | 'epaCount') =>
+    allLabels.map(label => data.find(d => d.label === label)?.[field] ?? 0);
+  const teamCounts = pick(teamData, 'epaCount');
+  const oppCounts = pick(opponentData, 'epaCount');
+
+  return {
+    labels: allLabels,
+    datasets: [
+      {
+        data: pick(teamData, 'epa'),
+        stack: 'Team',
+        label: `${team} EPA/play`,
+        backgroundColor: teamColors.success,
+        datalabels: {
+          display: true,
+          formatter: (_value: number, context: EpaChartContext) => teamCounts[context.dataIndex],
+        },
+      },
+      {
+        data: pick(opponentData, 'epa'),
+        stack: 'Opponent',
+        label: `${opponentTeam} EPA/play`,
+        backgroundColor: opponentColors.success,
+        datalabels: {
+          display: true,
+          formatter: (_value: number, context: EpaChartContext) => oppCounts[context.dataIndex],
+        },
+      },
+      {
+        type: 'line' as const,
+        data: Array(allLabels.length).fill(NCAA_AVERAGE_EPA),
+        label: 'NCAA Avg EPA',
+        borderColor: '#757575',
+        borderWidth: 2,
+        borderDash: [3, 3],
+        pointRadius: 0,
+        datalabels: { display: false },
+      },
+      {
+        type: 'line' as const,
+        data: Array(allLabels.length).fill(null),
+        label: '# Plays',
+        backgroundColor: 'rgba(0, 0, 0, 0)',
+        borderColor: 'rgba(0, 0, 0, 0)',
+        borderWidth: 0,
+        pointRadius: 0,
+        showLine: false,
+        fill: false,
+        datalabels: { display: false },
+      },
+    ],
+  };
+};
+
+/** The running EPA per play on an EPA play map, where the SR map draws average extra yards. */
+export const createAvgEpaLine = (plays: PlayData[], teamColors: EpaSideColors) => {
+  let total = 0;
+  let count = 0;
+  const data: { x: number; y: number }[] = [];
+  plays.forEach(play => {
+    const epa = epaOf(play);
+    if (epa === null) return;
+    total += epa;
+    count += 1;
+    data.push({ x: play.playNumber, y: total / count });
+  });
+
+  return {
+    label: 'Avg EPA per play',
+    data,
+    borderColor: teamColors.success,
+    borderWidth: 2.2,
+    borderDash: [4, 2],
+    pointRadius: 0,
+    showLine: true,
+    fill: false,
+    tension: 0.25,
+    order: 3, // Above drives but below points
+    datalabels: { display: false },
+  };
+};
+
+/**
+ * Player charts in EPA mode: each player's total EPA, in their team's color.
+ * `epaPlays` rides along for the tooltip (see createPlayerOptions). Labels
+ * show the total to one decimal where the bar is wide enough to hold it.
+ */
+export const createEpaPlayerData = (players: EpaPlayerRow[]) => ({
+  labels: players.map(p => truncatePlayerName(p.name)),
+  datasets: [
+    {
+      label: 'Total EPA',
+      data: players.map(p => p.epaTotal ?? 0),
+      epaPlays: players.map(p => p.epaPlays ?? 0),
+      backgroundColor: players.map(p => p.teamColors.success),
+      borderColor: '#374151',
+      borderWidth: 1,
+      datalabels: {
+        formatter: (value: number) => (Math.abs(value) >= 1 ? Number(value).toFixed(1) : null),
+        backgroundColor: '#26262660',
+        borderColor: 'rgba(255, 255, 255, 0.2)',
+      },
+    },
+  ],
+});

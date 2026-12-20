@@ -15,6 +15,8 @@ import { fetchPlayByPlayData, fetchWinProbabilityData } from '../services/api';
 import { processPlayData, withGarbageTimeHeld } from '../utils/metrics';
 import { countGarbageTime, countedPlays, garbageTimeParamValue } from '../utils/garbageTime';
 import { useGarbageTimeSetting } from '../hooks/useGarbageTimeSetting';
+import { useMetricSetting } from '../hooks/useMetricSetting';
+import { metricParamValue } from '../utils/epa';
 import { getDisplayTeamColors } from '../utils/displayTeamColors';
 import { applyAccent } from '../utils/accent';
 import { track } from '../utils/analytics';
@@ -49,6 +51,7 @@ const Dashboard: React.FC = () => {
   const [selectedOpponentColor, setSelectedOpponentColor] = useState<string>('default');
   const [currentParams, setCurrentParams] = useState<GameParams | null>(null);
   const [excludeGarbageTime, setExcludeGarbageTime] = useGarbageTimeSetting();
+  const [metric, setMetric] = useMetricSetting();
 
   const { showToast: notify } = useToast();
 
@@ -97,6 +100,7 @@ const Dashboard: React.FC = () => {
       teamColor: selectedTeamColor !== 'default' ? selectedTeamColor : undefined,
       opponentColor: selectedOpponentColor !== 'default' ? selectedOpponentColor : undefined,
       garbageTime: garbageTimeParamValue(excludeGarbageTime),
+      metric: metricParamValue(metric),
     });
 
     notify((await copyToClipboard(shareableUrl)) ? 'Page link copied to clipboard' : 'Failed to copy link');
@@ -389,6 +393,8 @@ const Dashboard: React.FC = () => {
             rawApiData={rawApiData}
             excludeGarbageTime={excludeGarbageTime}
             onExcludeGarbageTimeChange={setExcludeGarbageTime}
+            metric={metric}
+            onMetricChange={setMetric}
           />
         )}
 
@@ -443,6 +449,16 @@ const Dashboard: React.FC = () => {
                         <dd className="text-neutral-700">
                           The percentage of plays that gain more than 15 yards, regardless of down and distance —
                           the big plays that can change the momentum of a game.
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="font-semibold text-ink">Expected points added (EPA)</dt>
+                        <dd className="text-neutral-700">
+                          How much a play changed the offense&apos;s expected points, given the down, distance and
+                          field position before and after it (CollegeFootballData.com&apos;s per-play model). Where SR
+                          asks whether a play stayed on schedule, EPA weighs how much it helped or hurt, so a long
+                          touchdown or a turnover counts for its full size. Switch the team and player charts to EPA
+                          to see EPA per play; a rough FBS average is 0.13.
                         </dd>
                       </div>
                       <div>
@@ -513,7 +529,8 @@ const Dashboard: React.FC = () => {
                         <dt className="font-semibold text-ink">NCAA average reference line</dt>
                         <dd className="text-neutral-700">
                           The average success rate changes year over year but tends to hover around 42–43%. This
-                          benchmark is marked on most charts as a dashed line.
+                          benchmark is marked on most charts as a dashed line. In EPA mode the line marks a rough
+                          FBS average of 0.13 EPA per play.
                         </dd>
                       </div>
                       <div>

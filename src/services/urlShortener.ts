@@ -1,6 +1,7 @@
 // Simple URL sharing utilities
 
 import { GARBAGE_TIME_PARAM } from '../utils/garbageTime';
+import { METRIC_PARAM } from '../utils/epa';
 
 export interface ShareUrlParams {
   year: number;
@@ -10,6 +11,8 @@ export interface ShareUrlParams {
   opponentColor?: string;
   /** The garbage-time param's value, null at the default (see utils/garbageTime). */
   garbageTime?: string | null;
+  /** The SR/EPA param's value, null for SR (see utils/epa). */
+  metric?: string | null;
 }
 
 // Create shareable URL with minimal parameters
@@ -32,6 +35,9 @@ export const createShareableUrl = (params: ShareUrlParams): string => {
   }
   if (params.garbageTime) {
     urlParams.set(GARBAGE_TIME_PARAM, params.garbageTime);
+  }
+  if (params.metric) {
+    urlParams.set(METRIC_PARAM, params.metric);
   }
 
   return `${window.location.origin}/?${urlParams.toString()}`;

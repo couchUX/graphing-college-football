@@ -11,6 +11,7 @@ import {
   Filler
 } from 'chart.js';
 import ChartDataLabels from 'chartjs-plugin-datalabels';
+import type { EpaChartContext } from './epa';
 
 // Register Chart.js components
 ChartJS.register(
@@ -57,17 +58,19 @@ export const RUSH_PASS_SPLIT = 0.5;
 
 // Utility functions
 export const percentCallback = (value: number) => `${Math.round(value * 100)}%`;
+/** EPA per play reads to two decimals ("0.13", "-0.40"). */
+export const epaCallback = (value: number) => Number(value).toFixed(2);
 
 // Filter functions for legends and tooltips
 export const legendFilter = (item: any) => {
-  return !item.text.includes('NCAA Avg SR') && 
+  return !item.text.includes('NCAA Avg') && 
          !item.text.includes('50/50') && 
          !item.text.includes('< 0') &&
          !item.text.includes('Quarters');
 };
 
 export const tooltipFilter = (tooltipItem: any) => {
-  return !tooltipItem.dataset.label.includes('NCAA Avg SR') && 
+  return !tooltipItem.dataset.label.includes('NCAA Avg') && 
          !tooltipItem.dataset.label.includes('50/50') && 
          !tooltipItem.dataset.label.includes('< 0') &&
          !tooltipItem.dataset.label.includes('Quarters');
@@ -77,6 +80,10 @@ export const tooltipFilter = (tooltipItem: any) => {
 export const baseTooltipCallback = (context: any) => 
   `${context.dataset.label}: ${Math.round(context.parsed.y * 100)}%`;
 
+// The same, for EPA per play.
+export const epaTooltipCallback = (context: EpaChartContext) =>
+  `${context.dataset.label}: ${Number(context.parsed.y).toFixed(2)}`;
+
 // Tooltip with down & distance and play text.
 // Points carry `dd` (e.g. "2nd & 7") and `text` (the play description); each
 // gets its own line so a long play text never wraps around the situation.
@@ -85,6 +92,20 @@ export const tooltipWithPlayText = {
   callbacks: {
     label: (context: any) => {
       const lines = [`${context.dataset.label}: ${Math.round(context.parsed.y * 100)}%`];
+      const point = context.raw || {};
+      if (point.dd) lines.push(point.dd);
+      if (point.text) lines.push(point.text);
+      return lines;
+    }
+  }
+};
+
+// The same, with the running value read as EPA per play.
+export const epaTooltipWithPlayText = {
+  filter: tooltipFilter,
+  callbacks: {
+    label: (context: EpaChartContext) => {
+      const lines = [`${context.dataset.label}: ${Number(context.parsed.y).toFixed(2)}`];
       const point = context.raw || {};
       if (point.dd) lines.push(point.dd);
       if (point.text) lines.push(point.text);

@@ -1,5 +1,6 @@
 import { PlayData, PlayerStats } from '../types';
 import type { ApiPlayData } from '../services/api';
+import { epaOf, epaPlayCount } from './epa';
 import { compareGameOrder, readScoreboard } from './garbageTime';
 
 const calculateSuccess = (down: number, distance: number, yardsGained: number, playType: string = '', playText: string = ''): boolean => {
@@ -397,7 +398,7 @@ export const processPlayData = (apiPlays: ApiPlayData[]): PlayData[] => {
       yardsGained,
       playType,
       playText,
-      ppa: play.ppa || 0,
+      ppa: typeof play.ppa === 'number' ? play.ppa : null,
       success,
       explosiveness,
       ...(fumbled?.lost ? { fumbleLost: true } : {}),
@@ -437,6 +438,9 @@ export const processPlayData = (apiPlays: ApiPlayData[]): PlayData[] => {
       teamCumulativeRushRate: 0,
       teamRushCumulativeSR: 0,
       teamPassCumulativeSR: 0,
+      teamCumulativeEPA: 0,
+      teamRushCumulativeEPA: 0,
+      teamPassCumulativeEPA: 0,
     };
   });
 
@@ -446,7 +450,8 @@ export const processPlayData = (apiPlays: ApiPlayData[]): PlayData[] => {
 };
 
 /**
- * Each team's running SR, XR, rush rate and rush/pass SR, written onto its
+ * Each team's running SR, XR, rush rate, rush/pass SR and EPA per play
+ * (overall and rush/pass; only plays with an EPA value enter those), written onto its
  * plays in order. `counts` decides which plays enter the running totals; a
  * play it rejects keeps its place (teamPlayNumber) but carries the totals
  * forward unchanged, so a chart drawn from it holds level through the stretch
@@ -465,6 +470,12 @@ const fillCumulativeMetrics = (plays: PlayData[], counts: (play: PlayData) => bo
     let passSuccessCount = 0;
     let rushPlayCount = 0;
     let passPlayCount = 0;
+    let epaSum = 0;
+    let epaCount = 0;
+    let rushEpaSum = 0;
+    let rushEpaCount = 0;
+    let passEpaSum = 0;
+    let passEpaCount = 0;
 
     teamPlays.forEach((play, teamIndex) => {
       if (counts(play)) {
@@ -483,6 +494,19 @@ const fillCumulativeMetrics = (plays: PlayData[], counts: (play: PlayData) => bo
           passPlayCount++;
           if (play.success) passSuccessCount++;
         }
+
+        const epa = epaOf(play);
+        if (epa !== null) {
+          epaSum += epa;
+          epaCount++;
+          if (isRush) {
+            rushEpaSum += epa;
+            rushEpaCount++;
+          } else if (isPass) {
+            passEpaSum += epa;
+            passEpaCount++;
+          }
+        }
       }
 
       play.teamPlayNumber = teamIndex + 1;
@@ -491,6 +515,9 @@ const fillCumulativeMetrics = (plays: PlayData[], counts: (play: PlayData) => bo
       play.teamCumulativeRushRate = countedCount > 0 ? rushCount / countedCount : 0;
       play.teamRushCumulativeSR = rushPlayCount > 0 ? rushSuccessCount / rushPlayCount : 0;
       play.teamPassCumulativeSR = passPlayCount > 0 ? passSuccessCount / passPlayCount : 0;
+      play.teamCumulativeEPA = epaCount > 0 ? epaSum / epaCount : 0;
+      play.teamRushCumulativeEPA = rushEpaCount > 0 ? rushEpaSum / rushEpaCount : 0;
+      play.teamPassCumulativeEPA = passEpaCount > 0 ? passEpaSum / passEpaCount : 0;
     });
   });
 };
@@ -557,8 +584,23 @@ export const calculatePlayerStats = (plays: PlayData[], playType: 'rush' | 'pass
     return acc;
   }, {} as Record<string, PlayData[]>);
 
+  // EPA charges a sack to the passer, but sacks carry no passer name (the SR
+  // passer chart leaves them out on purpose), so they're grouped here by the
+  // name in front of "sacked" and only added to the passers' EPA totals.
+  const sacksByPasser: Record<string, PlayData[]> = {};
+  if (playType === 'pass') {
+    plays.forEach(play => {
+      if (!play.playType?.toLowerCase().includes('sack')) return;
+      const match = stripTimestamp(play.playText || '').match(/^([A-Za-z\s.',-]{2,40}?)\s+sacked\b/i);
+      const name = match ? cleanPlayerName(match[1]) : '';
+      if (!name) return;
+      (sacksByPasser[name] ??= []).push(play);
+    });
+  }
+
   return Object.entries(playerGroups)
     .map(([name, playerPlays]) => {
+      const epaPlays = [...playerPlays, ...(sacksByPasser[name] ?? [])];
       const explosive = playerPlays.filter(play => play.explosiveness).length;
       const successful = playerPlays.filter(play => play.success && !play.explosiveness).length;
       
@@ -617,7 +659,9 @@ export const calculatePlayerStats = (plays: PlayData[], playType: 'rush' | 'pass
         unsuccessful,
         uns_catches,
         int,
-        total: playerPlays.length
+        total: playerPlays.length,
+        epaTotal: epaPlays.reduce((sum, play) => sum + (epaOf(play) ?? 0), 0),
+        epaPlays: epaPlayCount(epaPlays),
       };
     })
     .filter(player => player.total >= 1) // Show players with 1+ plays (was 2+)
