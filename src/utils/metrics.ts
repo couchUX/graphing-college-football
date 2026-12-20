@@ -400,6 +400,7 @@ export const processPlayData = (apiPlays: ApiPlayData[]): PlayData[] => {
       ppa: play.ppa || 0,
       success,
       explosiveness,
+      ...(fumbled?.lost ? { fumbleLost: true } : {}),
       extraYards,
       quarter: (() => {
         const rawQuarter = play.quarter || play.period || 0;
